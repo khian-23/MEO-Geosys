@@ -2049,6 +2049,162 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
             localStorage.setItem('mapLayer','osm');
         }
     }
+    function loadGeoJsonLayers() {
+
+        // PONTEVEDRA MUNICIPAL BOUNDARY
+        fetch('static/geojson/pontevedra_boundary.geojson')
+        .then(res => res.json())
+        .then(data => {
+
+            L.geoJSON(data, {
+                style: {
+                    color: '#14532d',
+                    weight: 3,
+                    fillOpacity: 0.05
+                }
+            }).addTo(map);
+
+        });
+        fetch('static/geojson/pontevedra_landuse.geojson')
+        .then(res => res.json())
+        .then(data => {
+
+            L.geoJSON(data, {
+
+                style: function(feature) {
+
+                    let landType = (
+                        feature.properties.land_type || ''
+                    ).toLowerCase();
+
+                    let fillColor = '#22c55e'; // default green
+
+                    // RESIDENTIAL = LIGHT BLUE
+                    if (landType === 'residential') {
+                        fillColor = '#7dd3fc';
+                    }
+
+                    // COMMERCIAL = LIGHT ORANGE
+                    else if (landType === 'commercial') {
+                        fillColor = '#fdba74';
+                    }
+
+                    // AGRICULTURAL = GREEN
+                    else if (landType === 'agricultural') {
+                        fillColor = '#86efac';
+                    }
+
+                    return {
+                        color: fillColor,
+                        fillColor: fillColor,
+                        weight: 2,
+                        fillOpacity: 0.35
+                    };
+
+                },
+
+                onEachFeature: function(feature, layer) {
+
+                    let landType = feature.properties.land_type || 'Unknown';
+
+                    layer.bindPopup(
+                        '<b>Land Type:</b> ' + landType
+                    );
+
+                }
+
+            }).addTo(map);
+
+        });
+
+        // BARANGAY BOUNDARIES
+        fetch('static/geojson/pontevedra_barangays.geojson')
+        .then(res => res.json())
+        .then(data => {
+
+            L.geoJSON(data, {
+
+                style: function(feature) {
+
+                    return {
+                        color: '#166534',
+                        weight: 1,
+                        fillColor: '#22c55e',
+                        fillOpacity: 0.15
+                    };
+
+                },
+
+                onEachFeature: function(feature, layer) {
+
+                    if(feature.properties) {
+
+                        layer.bindPopup(
+                            '<b>Barangay:</b> '
+                            + (feature.properties.name || 'Unknown')
+                        );
+
+                    }
+
+                }
+
+            }).addTo(map);
+
+        });
+
+    }
+    function loadFsGeoJsonLayers() {
+
+        fetch('static/geojson/pontevedra_boundary.geojson')
+        .then(res => res.json())
+        .then(data => {
+
+            L.geoJSON(data, {
+                style: {
+                    color: '#14532d',
+                    weight: 3,
+                    fillOpacity: 0.05
+                }
+            }).addTo(fsMap);
+
+        });
+
+        fetch('static/geojson/pontevedra_landuse.geojson')
+        .then(res => res.json())
+        .then(data => {
+
+            L.geoJSON(data, {
+                style: {
+                    color: '#065f46',
+                    weight: 1,
+                    fillOpacity: 0.08
+                }
+            }).addTo(fsMap);
+
+        });
+
+        fetch('static/geojson/pontevedra_barangays.geojson')
+        .then(res => res.json())
+        .then(data => {
+
+            L.geoJSON(data, {
+
+                style: function(feature) {
+
+                    return {
+                        color: '#166534',
+                        weight: 1,
+                        fillColor: '#22c55e',
+                        fillOpacity: 0.15
+                    };
+
+                }
+
+            }).addTo(fsMap);
+
+        });
+
+    }
 
     function initMap() {
         if (map) return;
@@ -2058,6 +2214,7 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
         if (saved==='satellite') { satL.addTo(map); map.currentBaseLayer='satellite'; document.getElementById('mapToggleBtn').innerHTML='<i class="fas fa-map"></i> Map'; }
         else { osmL.addTo(map); map.currentBaseLayer='osm'; }
         map.baseLayers = {osm:osmL, satellite:satL};
+        loadGeoJsonLayers();
         showAllInfra();
     }
 
@@ -2111,6 +2268,7 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
             document.getElementById('fsMapLayerBtn').innerHTML='<i class="fas fa-map"></i> Map';
         } else { osmL.addTo(fsMap); fsMap.currentBaseLayer='osm'; }
         fsMap.baseLayers = {osm:osmL, satellite:satL};
+        loadFsGeoJsonLayers();
         showAllFsInfra();
     }
 

@@ -583,6 +583,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment']))
 
         .infra-icon.residential { background: rgba(26,92,46,0.15); color: var(--forest); }
         .infra-icon.commercial { background: rgba(212,160,23,0.15); color: var(--gold); }
+        .infra-icon.agricultural { background: rgba(124,159,42,0.15); color: #5f7d1f; }
         .infra-icon.industrial { background: rgba(155,28,28,0.15); color: var(--crimson); }
         .infra-icon.institutional { background: rgba(139,92,246,0.15); color: #7c3aed; }
         .infra-icon.hybrid { background: rgba(236,72,153,0.15); color: #db2777; }
@@ -795,12 +796,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment']))
             <div class="form-group">
                 <label>Type</label>
                 <select id="infraType">
-                    <option value="">Select Type</option>
+                    <option value="">Auto-detected after drawing</option>
                     <option value="residential">Residential</option>
                     <option value="commercial">Commercial</option>
-                    <option value="industrial">Industrial</option>
-                    <option value="institutional">Institutional</option>
-                    <option value="hybrid">Hybrid</option>
+                    <option value="agricultural">Agricultural</option>
                 </select>
             </div>
 
@@ -841,6 +840,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment']))
                 <label>City/Municipality</label>
                 <input type="text" value="Pontevedra, Western Visayas 6105, Philippines" readonly>
             </div>
+            <p id="zoningInfo" style="margin-top: -8px; margin-bottom: 14px; font-size: 12px; color: var(--muted);">
+                Draw a polygon inside Pontevedra boundary. Barangay and land type are auto-identified from GeoJSON zoning layers.
+            </p>
 
             <input type="hidden" id="infraAreaHidden" value="">
             
@@ -867,7 +869,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment']))
                 <div class="infra-item" data-id="<?= $infra['id'] ?>" data-coords="<?= htmlspecialchars($infra['coordinates']) ?>">
                     <div class="infra-info">
                         <div class="infra-icon <?= $infra['infrastructure_type'] ?>">
-                            <i class="fas fa-<?= $infra['infrastructure_type'] === 'residential' ? 'home' : ($infra['infrastructure_type'] === 'commercial' ? 'store' : ($infra['infrastructure_type'] === 'industrial' ? 'factory' : ($infra['infrastructure_type'] === 'institutional' ? 'university' : 'layer-group'))) ?>"></i>
+                            <i class="fas fa-<?= $infra['infrastructure_type'] === 'residential' ? 'home' : ($infra['infrastructure_type'] === 'commercial' ? 'store' : ($infra['infrastructure_type'] === 'agricultural' ? 'seedling' : ($infra['infrastructure_type'] === 'industrial' ? 'factory' : ($infra['infrastructure_type'] === 'institutional' ? 'university' : 'layer-group')))) ?>"></i>
                         </div>
                         <div class="infra-details">
                             <h4><?= htmlspecialchars($infra['name']) ?></h4>
@@ -956,6 +958,15 @@ setInterval(updateDateTime, 1000);
 
 // Infrastructure Map
 const infraMap = L.map('infraMap').setView([10.3678, 122.8703], 13);
+const pontevedraBoundaryUrl = 'static/geojson/pontevedra_boundary.geojson';
+const barangayLayerUrl = 'static/geojson/pontevedra_barangays.geojson';
+const landUseLayerUrl = 'static/geojson/pontevedra_landuse.geojson';
+let pontevedraBoundaryGeojson = null;
+let barangaysGeojson = null;
+let landUseGeojson = null;
+let boundaryLayer = null;
+let barangayVisualLayer = null;
+let selectedBarangayFeature = null;
 
 const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     attribution: '© OpenStreetMap',
@@ -1012,6 +1023,175 @@ const drawControl = new L.Control.Draw({
 });
 infraMap.addControl(drawControl);
 
+async function fetchGeoJson(url) {
+    const response = await fetch(url, { credentials: 'same-origin' });
+    if (!response.ok) {
+        throw new Error('Failed to load ' + url);
+    }
+    return response.json();
+}
+
+async function loadGeoLayers() {
+    try {
+        const [boundaryData, barangaysData, landUseData] = await Promise.all([
+            fetchGeoJson(pontevedraBoundaryUrl),
+            fetchGeoJson(barangayLayerUrl),
+            fetchGeoJson(landUseLayerUrl)
+        ]);
+
+        pontevedraBoundaryGeojson = boundaryData;
+        barangaysGeojson = barangaysData;
+        landUseGeojson = landUseData;
+
+        boundaryLayer = L.geoJSON(boundaryData, {
+            style: {
+                color: '#1e6e35',
+                weight: 2,
+                fillOpacity: 0.06
+            }
+        }).addTo(infraMap);
+
+        const bounds = boundaryLayer.getBounds();
+        if (bounds.isValid()) {
+            infraMap.fitBounds(bounds.pad(0.03));
+            infraMap.setMaxBounds(bounds.pad(0.08));
+            infraMap.options.maxBoundsViscosity = 1.0;
+        }
+
+        barangayVisualLayer = L.geoJSON(barangaysData, {
+            style: function() {
+                return { color: '#1e6e35', weight: 1, fillColor: '#1e6e35', fillOpacity: 0.03 };
+            }
+        }).addTo(infraMap);
+
+        L.geoJSON(landUseData, {
+
+            style: function(feature) {
+
+                const landType = (
+                    feature.properties &&
+                    feature.properties.land_type || ''
+                ).toLowerCase();
+
+                let fillColor = '#86efac'; // default agricultural green
+
+                // RESIDENTIAL → LIGHT BLUE
+                if (landType === 'residential') {
+                    fillColor = '#7dd3fc';
+                }
+
+                // COMMERCIAL → LIGHT ORANGE
+                else if (landType === 'commercial') {
+                    fillColor = '#fdba74';
+                }
+
+                // AGRICULTURAL → GREEN
+                else if (landType === 'agricultural') {
+                    fillColor = '#86efac';
+                }
+
+                return {
+                    color: fillColor,
+                    weight: 2,
+                    fillColor: fillColor,
+                    fillOpacity: 0.35
+                };
+
+            },
+
+            onEachFeature: function(feature, layer) {
+
+                const landType =
+                    feature.properties.land_type || 'Unknown';
+
+                layer.bindPopup(
+                    '<b>Land Type:</b> ' + landType
+                );
+
+            }
+
+        }).addTo(infraMap);
+
+        const selected = document.getElementById('infraBarangay').value;
+        if (selected) {
+            applyBarangaySelection(selected);
+        }
+
+        autoDetectBarangayFromAddress();
+    } catch (error) {
+        console.error(error);
+        document.getElementById('zoningInfo').textContent = 'Warning: zoning layers failed to load. Check GeoJSON files in static/geojson.';
+        document.getElementById('zoningInfo').style.color = 'var(--crimson)';
+    }
+}
+
+function getBarangayFeatureByName(name) {
+    if (!barangaysGeojson || !Array.isArray(barangaysGeojson.features)) return null;
+    const target = String(name || '').trim().toLowerCase();
+    for (let i = 0; i < barangaysGeojson.features.length; i++) {
+        const feature = barangaysGeojson.features[i];
+        const props = feature.properties || {};
+        const candidates = [
+            props.barangay_name,
+            props.NAME_3,
+            props.name,
+            props.brgy_name
+        ];
+        for (let j = 0; j < candidates.length; j++) {
+            const featureName = String(candidates[j] || '').trim().toLowerCase();
+            if (featureName && featureName === target) {
+                return feature;
+            }
+        }
+    }
+    return null;
+}
+
+function applyBarangaySelection(name) {
+    selectedBarangayFeature = getBarangayFeatureByName(name);
+    const zoningInfoEl = document.getElementById('zoningInfo');
+
+    if (!barangayVisualLayer) return;
+
+    barangayVisualLayer.eachLayer(function(layer) {
+        const featureName = String((layer.feature.properties && layer.feature.properties.barangay_name) || '').trim().toLowerCase();
+        const isSelected = selectedBarangayFeature && featureName === String(name).trim().toLowerCase();
+        layer.setStyle(
+            isSelected
+                ? { color: '#d4a017', weight: 3, fillColor: '#d4a017', fillOpacity: 0.22 }
+                : { color: '#1e6e35', weight: 0, fillColor: '#1e6e35', fillOpacity: 0 }
+        );
+    });
+
+    if (selectedBarangayFeature) {
+        if (zoningInfoEl) {
+            zoningInfoEl.textContent = 'Selected barangay: ' + name + '. Draw inside this barangay to auto-fill land type.';
+            zoningInfoEl.style.color = 'var(--forest-mid)';
+        }
+        const selectedLayer = L.geoJSON(selectedBarangayFeature);
+        const selectedBounds = selectedLayer.getBounds();
+        if (selectedBounds.isValid()) {
+            infraMap.fitBounds(selectedBounds.pad(0.05));
+            infraMap.setMaxBounds(selectedBounds.pad(0.10));
+            infraMap.options.maxBoundsViscosity = 1.0;
+        }
+    } else if (boundaryLayer) {
+        if (name && zoningInfoEl) {
+            zoningInfoEl.textContent = 'Selected barangay is not found in barangay GeoJSON. Update static/geojson/pontevedra_barangays.geojson.';
+            zoningInfoEl.style.color = 'var(--crimson)';
+        } else if (zoningInfoEl) {
+            zoningInfoEl.textContent = 'Draw a polygon inside Pontevedra boundary. Barangay and land type are auto-identified from GeoJSON zoning layers.';
+            zoningInfoEl.style.color = 'var(--muted)';
+        }
+        const municipalityBounds = boundaryLayer.getBounds();
+        if (municipalityBounds.isValid()) {
+            infraMap.fitBounds(municipalityBounds.pad(0.03));
+            infraMap.setMaxBounds(municipalityBounds.pad(0.08));
+            infraMap.options.maxBoundsViscosity = 1.0;
+        }
+    }
+}
+
 // Save to localStorage functions
 function saveInfraData() {
     const data = {
@@ -1030,7 +1210,73 @@ function saveInfraData() {
         localStorage.setItem('infraCoords', coords);
     }
 }
+function autoDetectBarangayFromAddress() {
 
+    const streetInput = document.getElementById('infraStreet');
+    const barangaySelect = document.getElementById('infraBarangay');
+
+    if (!streetInput || !barangaySelect) {
+        return;
+    }
+
+    const address = String(streetInput.value || '')
+        .replace(/,/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+
+    if (!address || !barangaysGeojson) {
+        return;
+    }
+
+    let detectedBarangay = '';
+
+    barangaysGeojson.features.forEach(function(feature) {
+
+        const props = feature.properties || {};
+
+        const names = [
+            props.barangay_name,
+            props.NAME_3,
+            props.name,
+            props.brgy_name
+        ];
+
+        names.forEach(function(name) {
+
+            if (!name) return;
+
+            const cleanName = String(name)
+                .trim()
+                .toLowerCase();
+
+            if (
+                cleanName &&
+                address.includes(cleanName)
+            ) {
+                detectedBarangay = name;
+            }
+
+        });
+
+    });
+
+    if (detectedBarangay) {
+
+        barangaySelect.value = detectedBarangay;
+
+        applyBarangaySelection(detectedBarangay);
+
+        saveInfraData();
+
+        console.log(
+            'Detected barangay:',
+            detectedBarangay
+        );
+
+    }
+
+}
 function loadInfraData() {
     const savedData = localStorage.getItem('infraData');
     if (savedData) {
@@ -1051,21 +1297,153 @@ function loadInfraData() {
 
 // Load saved data on page load
 loadInfraData();
+loadGeoLayers();
 
 // Auto-save on input changes
 document.getElementById('infraType').addEventListener('change', saveInfraData);
-document.getElementById('infraStreet').addEventListener('input', saveInfraData);
-document.getElementById('infraBarangay').addEventListener('change', saveInfraData);
+document.getElementById('infraStreet').addEventListener('input', function() {
+
+    saveInfraData();
+
+    autoDetectBarangayFromAddress();
+
+});
+document.getElementById('infraBarangay').addEventListener('change', function() {
+    saveInfraData();
+    applyBarangaySelection(this.value);
+});
 
 function getInfraColor(type) {
     const colors = {
         'residential': '#1e6e35',
         'commercial': '#d4a017',
-        'industrial': '#9b1c1c',
-        'institutional': '#8b5cf6',
-        'hybrid': '#ec4899'
+        'agricultural': '#7c9f2a'
     };
     return colors[type] || '#6b7280';
+}
+
+function ringContainsPoint(ring, lng, lat) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+        const xi = Number(ring[i][0]);
+        const yi = Number(ring[i][1]);
+        const xj = Number(ring[j][0]);
+        const yj = Number(ring[j][1]);
+        const intersect = (yi > lat) !== (yj > lat) && (lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi);
+        if (intersect) inside = !inside;
+    }
+    return inside;
+}
+
+function polygonContainsPoint(polygonCoordinates, lng, lat) {
+    if (!Array.isArray(polygonCoordinates) || polygonCoordinates.length === 0) return false;
+    const inOuter = ringContainsPoint(polygonCoordinates[0], lng, lat);
+    if (!inOuter) return false;
+    for (let i = 1; i < polygonCoordinates.length; i++) {
+        if (ringContainsPoint(polygonCoordinates[i], lng, lat)) return false;
+    }
+    return true;
+}
+
+function geometryContainsPoint(geometry, lng, lat) {
+    if (!geometry || !geometry.type || !geometry.coordinates) return false;
+    if (geometry.type === 'Polygon') return polygonContainsPoint(geometry.coordinates, lng, lat);
+    if (geometry.type === 'MultiPolygon') {
+        return geometry.coordinates.some(function(poly) {
+            return polygonContainsPoint(poly, lng, lat);
+        });
+    }
+    return false;
+}
+
+function identifyFeatureByPoint(featureCollection, lng, lat, key) {
+    if (!featureCollection || !Array.isArray(featureCollection.features)) return '';
+    for (let i = 0; i < featureCollection.features.length; i++) {
+        const feature = featureCollection.features[i];
+        if (geometryContainsPoint(feature.geometry, lng, lat)) {
+            return (feature.properties && feature.properties[key]) ? String(feature.properties[key]) : '';
+        }
+    }
+    return '';
+}
+
+function identifyFeatureByPointAnyKey(featureCollection, lng, lat, keys) {
+    if (!featureCollection || !Array.isArray(featureCollection.features)) return '';
+    for (let i = 0; i < featureCollection.features.length; i++) {
+        const feature = featureCollection.features[i];
+        if (!geometryContainsPoint(feature.geometry, lng, lat)) continue;
+        const props = feature.properties || {};
+        for (let k = 0; k < keys.length; k++) {
+            const value = props[keys[k]];
+            if (value !== undefined && value !== null && String(value).trim() !== '') {
+                return String(value);
+            }
+        }
+    }
+    return '';
+}
+
+function getPolygonCentroid(latlngs) {
+    let latSum = 0;
+    let lngSum = 0;
+    latlngs.forEach(function(ll) {
+        latSum += ll.lat;
+        lngSum += ll.lng;
+    });
+    return {
+        lat: latSum / latlngs.length,
+        lng: lngSum / latlngs.length
+    };
+}
+
+function autoFillZoningFieldsFromLayer(layer) {
+    if (!layer) return;
+    const typeInput = document.getElementById('infraType');
+    const barangayInput = document.getElementById('infraBarangay');
+    const latlngs = layer.getLatLngs()[0];
+    if (!latlngs || !latlngs.length) return;
+
+    const centroid = getPolygonCentroid(latlngs);
+    const selectedBarangay = String(barangayInput.value || '').trim();
+    let detectedBarangay = selectedBarangay;
+    if (!detectedBarangay) {
+        detectedBarangay = identifyFeatureByPointAnyKey(
+            barangaysGeojson,
+            centroid.lng,
+            centroid.lat,
+            ['barangay_name', 'NAME_3', 'name', 'brgy_name']
+        );
+    }
+    const detectedLandTypeRaw = identifyFeatureByPoint(landUseGeojson, centroid.lng, centroid.lat, 'land_type');
+    const detectedLandType = String(detectedLandTypeRaw || '').toLowerCase();
+
+    if (detectedBarangay) {
+        barangayInput.value = detectedBarangay;
+    }
+
+    if (['commercial', 'residential', 'agricultural'].includes(detectedLandType)) {
+        typeInput.value = detectedLandType;
+        const detectedColor = getInfraColor(detectedLandType);
+        layer.setStyle({ color: detectedColor, fillColor: detectedColor, fillOpacity: 0.4 });
+    }
+}
+
+function isPolygonInsidePontevedra(latlngs) {
+    if (!pontevedraBoundaryGeojson || !Array.isArray(pontevedraBoundaryGeojson.features)) {
+        return true;
+    }
+    return latlngs.every(function(ll) {
+        return pontevedraBoundaryGeojson.features.some(function(feature) {
+            return geometryContainsPoint(feature.geometry, ll.lng, ll.lat);
+        });
+    });
+}
+
+function isPolygonInsideSelectedBarangay(latlngs) {
+    if (!selectedBarangayFeature) return true;
+    return latlngs.every(function(ll) {
+        return geometryContainsPoint(selectedBarangayFeature.geometry, ll.lng, ll.lat);
+    });
 }
 
 function calculateArea(latlngs) {
@@ -1103,6 +1481,7 @@ function confirmArea() {
     document.getElementById('infraAreaHidden').value = area;
     document.getElementById('areaModal').classList.remove('active');
     document.getElementById('infraArea').value = '';
+    autoFillZoningFieldsFromLayer(currentDrawnLayer);
     saveInfraData();
 }
 
@@ -1110,13 +1489,29 @@ let currentDrawnLayer = null;
 
 infraMap.on(L.Draw.Event.CREATED, function(e) {
     drawnItems.clearLayers();
-    const type = document.getElementById('infraType').value || 'residential';
+    const typeInput = document.getElementById('infraType');
+    const type = typeInput.value || 'residential';
     const color = getInfraColor(type);
     e.layer.setStyle({ color: color, fillColor: color, fillOpacity: 0.4 });
-    drawnItems.addLayer(e.layer);
-    currentDrawnLayer = e.layer;
     
     const latlngs = e.layer.getLatLngs()[0];
+    if (!isPolygonInsidePontevedra(latlngs)) {
+        alert('Polygon must be inside Pontevedra municipal boundary.');
+        return;
+    }
+    if (!isPolygonInsideSelectedBarangay(latlngs)) {
+        alert('Polygon must be inside the selected barangay.');
+        return;
+    }
+
+    autoFillZoningFieldsFromLayer(e.layer);
+    if (!typeInput.value) {
+        typeInput.value = 'residential';
+    }
+
+    drawnItems.addLayer(e.layer);
+    currentDrawnLayer = e.layer;
+
     const areaSqM = calculateArea(latlngs);
     document.getElementById('areaDisplay').textContent = 'Calculated: ' + areaSqM.toFixed(2) + ' sqm';
     document.getElementById('infraArea').value = areaSqM.toFixed(2);
@@ -1138,9 +1533,14 @@ document.getElementById('saveInfraBtn').addEventListener('click', function() {
         return;
     }
     const type = document.getElementById('infraType').value;
+    const barangay = document.getElementById('infraBarangay').value;
     
-    if (!type) {
-        alert('Please select a type');
+    if (!type || !['commercial', 'residential', 'agricultural'].includes(type)) {
+        alert('Land type must be detected as commercial, residential, or agricultural.');
+        return;
+    }
+    if (!barangay) {
+        alert('Barangay could not be identified. Update barangay GeoJSON boundaries and draw again.');
         return;
     }
     
@@ -1161,7 +1561,7 @@ document.getElementById('saveInfraBtn').addEventListener('click', function() {
     formData.append('type', type);
     formData.append('description', description);
     formData.append('street', document.getElementById('infraStreet').value);
-    formData.append('barangay', document.getElementById('infraBarangay').value);
+    formData.append('barangay', barangay);
     formData.append('coordinates', coords);
     formData.append('infra_app_id', infraAppId);
     formData.append('area_sqm', document.getElementById('infraAreaHidden').value || '');
