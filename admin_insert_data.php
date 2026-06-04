@@ -17,57 +17,7 @@ $error = '';
 
 // Handle infrastructure polygon save/delete
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    if (isset($_POST['save_infra'])) {
-        $name = trim($_POST['name']);
-        $type = trim($_POST['type']);
-        $description = trim($_POST['description']);
-        $street = trim($_POST['street'] ?? '');
-        $barangay = trim($_POST['barangay'] ?? '');
-        $city_municipality = 'Pontevedra';
-        $coordinates = $_POST['coordinates'];
-        $infra_app_id = intval($_POST['infra_app_id']);
-        if ($infra_app_id <= 0) $infra_app_id = 0;
-        $area_sqm = floatval($_POST['area_sqm'] ?? 0);
-        
-        if (empty($name)) {
-            $error = "Infrastructure name is required.";
-        } elseif (empty($type)) {
-            $error = "Infrastructure type is required.";
-        } elseif (empty($coordinates)) {
-            $error = "Please draw a polygon on the map.";
-        } else {
-            // Use direct insert instead of prepared statement
-            $name_esc = $conn->real_escape_string($name);
-            $type_esc = $conn->real_escape_string($type);
-            $desc_esc = $conn->real_escape_string($description);
-            $street_esc = $conn->real_escape_string($street);
-            $barangay_esc = $conn->real_escape_string($barangay);
-            $city_esc = $conn->real_escape_string($city_municipality);
-            $coords_esc = $conn->real_escape_string($coordinates);
-            $photo_esc = $conn->real_escape_string($photo);
-            $user_id = $_SESSION['user_id'];
-            
-            $sql = "INSERT INTO infrastructure_polygons (name, infrastructure_type, description, street, barangay, city_municipality, coordinates, area_sqm, created_by, application_id)
-                    VALUES ('$name_esc', '$type_esc', '$desc_esc', '$street_esc', '$barangay_esc', '$city_esc', '$coords_esc', $area_sqm, $user_id, $infra_app_id)";
-            
-            if ($conn->query($sql)) {
-                $message = "Infrastructure saved successfully!";
-                
-                // Verify the link matches application_assessment
-                if ($infra_app_id > 0) {
-                    $verify = $conn->prepare("SELECT id FROM application_assessment WHERE application_id = ?");
-                    $verify->bind_param("i", $infra_app_id);
-                    $verify->execute();
-                    $verifyResult = $verify->get_result();
-                    if ($verifyResult->num_rows == 0) {
-                        $message .= " (Note: Assessment not yet inserted for this application)";
-                    }
-                }
-            } else {
-                $error = "Failed to save infrastructure: " . $conn->error;
-            }
-        }
-    }
+
     if (isset($_POST['delete_infra'])) {
         $infra_id = intval($_POST['id']);
         $stmt = $conn->prepare("DELETE FROM infrastructure_polygons WHERE id = ?");
@@ -99,6 +49,12 @@ if ($result->num_rows == 0) {
 }
 $app = $result->fetch_assoc();
 
+// Calculate $brgy here so it's available throughout the page
+$brgy = trim($app['barangay'] ?? '');
+if (empty($brgy)) {
+    $parts = explode(',', $app['project_location'] ?? '');
+    $brgy = trim($parts[0] ?? '');
+}
 // Handle form submission
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment'])) {
     $permit_number = trim($_POST['permit_number']);
@@ -172,8 +128,50 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment']))
             approved_date = " . ($approved_date_val ? "'" . $conn->real_escape_string($approved_date_val) . "'" : "NULL") . ",
             engineer_name = '" . $conn->real_escape_string($engineer_name) . "',
             additional_remarks = '" . $conn->real_escape_string($additional_remarks) . "',
+            coordinates = '" . $conn->real_escape_string($appInfo['lot_corners_json']) . "',
             folder_id = " . intval($folder_id);
+    $polygon_sql = "
+
+        INSERT INTO infrastructure_polygons (
+
+            name,
+            infrastructure_type,
+            coordinates,
+            area_sqm,
+            barangay,
+            street,
+            city_municipality,
+            application_id,
+            created_by
+
+        )
+
+        VALUES (
+
+            '" . $conn->real_escape_string($appInfo['project_name']) . "',
+
+            '" . $conn->real_escape_string($appInfo['building_type']) . "',
+
+            '" . $conn->real_escape_string($appInfo['lot_corners_json']) . "',
+
+            " . floatval($appInfo['lot_area_sqm']) . ",
+
+            '" . $conn->real_escape_string($appInfo['barangay_name']) . "',
+
+            '" . $conn->real_escape_string($appInfo['project_location']) . "',
+
+            'Pontevedra',
+
+            $app_id,
+
+            " . intval($_SESSION['user_id']) . "
+
+        )
+
+    ";
     $conn->query($sql);
+    $conn->query($polygon_sql);
+
 
 
 
@@ -204,9 +202,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment']))
     <title>MEO GeoSys — Insert Assessment Data</title>
     <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600;700&family=Outfit:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-    <link rel="stylesheet" href="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.css" />
     <style>
+
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
         :root {
@@ -285,7 +282,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment']))
             z-index: 2;
             min-height: 100vh;
         }
+        .map-wrapper {
+            width: 100%;
+            height: 700px;
+            min-height: 700px;
+            margin-top: 20px;
+            position: relative;
+            border: none;
+        }
 
+        #map {
+            width: 100%;
+            height: 100%;
+            min-height: 700px;
+            background: #f5f1e8;
+            border: 2px solid #d4c9a8;
+            border-radius: 16px;
+            overflow: hidden;
+        }
+
+        #map svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
         .topbar { 
             display: flex; justify-content: space-between; align-items: center; 
             padding: 14px 28px; 
@@ -528,13 +548,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment']))
         }
 
         /* Map container */
-        #infraMap {
-            height: 400px;
-            width: 100%;
-            border-radius: var(--radius-md);
-            margin-bottom: 16px;
-            border: 1px solid var(--border-gold);
-        }
+
 
         .draw-controls {
             display: flex;
@@ -683,6 +697,61 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment']))
             margin-bottom: 16px;
             font-size: 18px;
         }
+        #openLotToolsModalBtn {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            width: 52px;
+            height: 52px;
+            border: none;
+            border-radius: 50%;
+            background: #3b4c5a;
+            color: #f5f5f0;
+            font-size: 18px;
+            cursor: pointer;
+            z-index: 2000;
+            box-shadow: 0 6px 18px rgba(0,0,0,0.2);
+        }
+
+        .lot-tools-modal {
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            background: rgba(0,0,0,0.35);
+            backdrop-filter: blur(4px);
+            z-index: 5000;
+        }
+
+        .lot-tools-modal.active {
+            display: flex;
+        }
+
+        .lot-tools-modal-content {
+            width: 320px;
+            background: #f5f1e8;
+            border-radius: 18px;
+            padding: 24px;
+            display: flex;
+            flex-direction: column;
+            gap: 14px;
+            position: relative;
+            box-shadow: 0 18px 40px rgba(0,0,0,0.25);
+        }
+
+        #closeLotToolsModalBtn {
+            position: absolute;
+            top: 12px;
+            right: 12px;
+            border: none;
+            background: transparent;
+            font-size: 16px;
+            cursor: pointer;
+            color: #5f5b55;
+}
+
+
         .modal-box .area-display {
             background: var(--forest-pale);
             padding: 12px;
@@ -698,10 +767,113 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment']))
             gap: 12px;
             justify-content: flex-end;
         }
+        .gis-legend {
+            position: absolute;
+            top: 18px;
+            left: 18px;
+
+            width: 210px;
+
+            background: rgba(245, 243, 236, 0.96);
+
+            border: 1px solid #d8caa3;
+
+            border-radius: 14px;
+
+            padding: 14px;
+
+            z-index: 20;
+
+            box-shadow:
+                0 6px 18px rgba(0,0,0,0.08);
+
+            backdrop-filter: blur(6px);
+        }
+
+        .legend-title {
+            font-size: 11px;
+            font-weight: 800;
+            letter-spacing: 1.5px;
+            color: #1d4d36;
+
+            margin-bottom: 12px;
+        }
+
+        .legend-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+
+            margin-bottom: 10px;
+
+            font-size: 13px;
+            color: #403c36;
+        }
+
+        .legend-box {
+            width: 14px;
+            height: 14px;
+
+            border-radius: 4px;
+
+            border: 1px solid rgba(0,0,0,0.25);
+
+            flex-shrink: 0;
+        }
+
+        .legend-line {
+            width: 16px;
+            height: 2px;
+
+            border-radius: 999px;
+
+            flex-shrink: 0;
+        }
+
+        .legend-box.barangay {
+            background: #d8d5cc;
+        }
+
+        .legend-line.waterway {
+            background: #7694ad;
+        }
+
+        .legend-line.road {
+            background: #4f4b45;
+        }
+
+        .legend-box.residential {
+            background: rgba(59,130,246,0.55);
+        }
+        #openLotToolsModalBtn:hover {
+            background: var(--forest-mid) !important;
+        }
+        .legend-box.commercial {
+            background: rgba(251,146,60,0.55);
+        }
+
+        .legend-box.agricultural {
+            background: rgba(34,197,94,0.55);
+        }
+
+        .legend-box.infrastructure {
+            background: #8d4b46;
+        }
+
+        .legend-footer {
+            margin-top: 14px;
+
+            font-size: 10px;
+            line-height: 1.5;
+
+            color: #8b857d;
+        }
+        .map-container {
+            position: relative;
+        }
     </style>
 </head>
 <body>
-
 <div class="bg-layer"></div>
 <div class="bg-texture"></div>
 <div class="bg-lines"></div>
@@ -788,110 +960,59 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment']))
             <?php endif; ?>
         </div>
 
-        <!-- Infrastructure Mapping -->
-        <div class="card">
-            <h3><i class="fas fa-draw-polygon"></i> Infrastructure Mapping</h3>
-            <p style="color: var(--muted); margin-bottom: 16px;">Select type and draw polygon on the map</p>
-            
-            <div class="form-group">
-                <label>Type</label>
-                <select id="infraType">
-                    <option value="">Auto-detected after drawing</option>
-                    <option value="residential">Residential</option>
-                    <option value="commercial">Commercial</option>
-                    <option value="agricultural">Agricultural</option>
-                </select>
-            </div>
+            <!-- Map -->
+            <div style="position:relative;border-radius:var(--radius-lg);overflow:hidden;border:1px solid var(--border-gold);margin-bottom:16px;">
 
-            <div class="form-group" style="display: flex; gap: 12px; align-items: flex-end;">
-                <div style="flex: 1;">
-                    <label>Street/Road/Compound</label>
-                    <input type="text" id="infraStreet" value="<?= htmlspecialchars($app['street'] ?? '') ?>" placeholder="Enter street, road, or compound name">
+
+                <div id="polygonDrawnBadge" style="
+                    display:none;
+                    position:absolute;top:14px;left:14px;z-index:100;
+                    background:rgba(26,92,46,0.92);color:white;
+                    border-radius:var(--radius-md);padding:7px 14px;
+                    font-size:11px;font-family:var(--font-mono);
+                    align-items:center;gap:8px;
+                    backdrop-filter:blur(6px);
+                    border:1px solid rgba(255,255,255,0.15);
+                ">
+                    <i class="fas fa-check-circle" style="color:#4ade80;"></i>
+                    <span id="polygonBadgeText">Polygon drawn</span>
                 </div>
-                <div style="flex: 1;">
-                    <label>Barangay</label>
-                    <select id="infraBarangay">
-                        <option value="">Select Barangay</option>
-                        <option value="Antipolo" <?= ($app['barangay'] ?? '') === 'Antipolo' ? 'selected' : '' ?>>Antipolo</option>
-                        <option value="Barangay I" <?= ($app['barangay'] ?? '') === 'Barangay I' ? 'selected' : '' ?>>Barangay I</option>
-                        <option value="Barangay II" <?= ($app['barangay'] ?? '') === 'Barangay II' ? 'selected' : '' ?>>Barangay II</option>
-                        <option value="Barangay III" <?= ($app['barangay'] ?? '') === 'Barangay III' ? 'selected' : '' ?>>Barangay III</option>
-                        <option value="Buenavista Gibong" <?= ($app['barangay'] ?? '') === 'Buenavista Gibong' ? 'selected' : '' ?>>Buenavista Gibong</option>
-                        <option value="Buenavista Rizal" <?= ($app['barangay'] ?? '') === 'Buenavista Rizal' ? 'selected' : '' ?>>Buenavista Rizal</option>
-                        <option value="Burgos" <?= ($app['barangay'] ?? '') === 'Burgos' ? 'selected' : '' ?>>Burgos</option>
-                        <option value="Cambarus" <?= ($app['barangay'] ?? '') === 'Cambarus' ? 'selected' : '' ?>>Cambarus</option>
-                        <option value="Canroma" <?= ($app['barangay'] ?? '') === 'Canroma' ? 'selected' : '' ?>>Canroma</option>
-                        <option value="Don Salvador Benedicto" <?= ($app['barangay'] ?? '') === 'Don Salvador Benedicto' ? 'selected' : '' ?>>Don Salvador Benedicto</option>
-                        <option value="General Malvar" <?= ($app['barangay'] ?? '') === 'General Malvar' ? 'selected' : '' ?>>General Malvar</option>
-                        <option value="Gomez" <?= ($app['barangay'] ?? '') === 'Gomez' ? 'selected' : '' ?>>Gomez</option>
-                        <option value="M. H. del Pilar" <?= ($app['barangay'] ?? '') === 'M. H. del Pilar' ? 'selected' : '' ?>>M. H. del Pilar</option>
-                        <option value="Mabini" <?= ($app['barangay'] ?? '') === 'Mabini' ? 'selected' : '' ?>>Mabini</option>
-                        <option value="Miranda" <?= ($app['barangay'] ?? '') === 'Miranda' ? 'selected' : '' ?>>Miranda</option>
-                        <option value="Pandan" <?= ($app['barangay'] ?? '') === 'Pandan' ? 'selected' : '' ?>>Pandan</option>
-                        <option value="Recreo" <?= ($app['barangay'] ?? '') === 'Recreo' ? 'selected' : '' ?>>Recreo</option>
-                        <option value="San Isidro" <?= ($app['barangay'] ?? '') === 'San Isidro' ? 'selected' : '' ?>>San Isidro</option>
-                        <option value="San Juan" <?= ($app['barangay'] ?? '') === 'San Juan' ? 'selected' : '' ?>>San Juan</option>
-                        <option value="Zamora" <?= ($app['barangay'] ?? '') === 'Zamora' ? 'selected' : '' ?>>Zamora</option>
-                    </select>
+
+                <div class="map-container">
+                    <div id="map" style="width:100%;height:520px;background:#f5f1e8;"></div>
+
+                    <div class="gis-legend">
+                        <div class="legend-title">MAP LEGEND</div>
+                        <div class="legend-item"><span class="legend-box barangay"></span><span>Barangay polygons</span></div>
+                        <div class="legend-item"><span class="legend-line waterway"></span><span>Waterways</span></div>
+                        <div class="legend-item"><span class="legend-line road"></span><span>Roads</span></div>
+                        <div class="legend-item"><span class="legend-box residential"></span><span>Residential zoning</span></div>
+                        <div class="legend-item"><span class="legend-box commercial"></span><span>Commercial zoning</span></div>
+                        <div class="legend-item"><span class="legend-box agricultural"></span><span>Agricultural zoning</span></div>
+                        <div class="legend-item"><span class="legend-box infrastructure"></span><span>Building footprints</span></div>
+                    </div>
                 </div>
             </div>
 
-            <div class="form-group">
-                <label>City/Municipality</label>
-                <input type="text" value="Pontevedra, Western Visayas 6105, Philippines" readonly>
-            </div>
-            <p id="zoningInfo" style="margin-top: -8px; margin-bottom: 14px; font-size: 12px; color: var(--muted);">
-                Draw a polygon inside Pontevedra boundary. Barangay and land type are auto-identified from GeoJSON zoning layers.
+            <!-- Zoning info -->
+            <p id="zoningInfo" style="font-size:12px;color:var(--muted);margin-bottom:16px;">
+                <i class="fas fa-circle-info"></i>
+                Drawing is restricted to <strong><?= htmlspecialchars($brgy ?: 'the project barangay') ?></strong>. 
+                Barangay and land type are auto-detected from GeoJSON zoning layers.
             </p>
 
-            <input type="hidden" id="infraAreaHidden" value="">
-            
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                <h4 style="margin: 0; font-family: var(--font-display); color: var(--forest-deep);"><i class="fas fa-draw-polygon"></i> Save Infrastructure</h4>
-                <button type="button" id="toggleMapView" class="btn-primary" style="padding: 6px 14px; font-size: 11px;"><i class="fas fa-satellite"></i> Satellite View</button>
+            <!-- Save button -->
+            <div style="display:flex;align-items:center;gap:12px;">
+                <button type="button" id="saveInfraBtn" class="btn-primary" disabled style="opacity:0.5;cursor:not-allowed;">
+                    <i class="fas fa-save"></i> Save Infrastructure
+                </button>
+                <span id="saveInfraHint" style="font-size:11px;color:var(--muted);font-family:var(--font-mono);">
+                    Draw a polygon first to enable saving.
+                </span>
             </div>
-            
-            <div id="infraMap"></div>
-            
-            <div style="margin-top: 12px;">
-                <button type="button" id="saveInfraBtn" class="btn-primary"><i class="fas fa-save"></i> Save Infrastructure</button>
-            </div>
-            
-            <!-- Existing Infrastructure List -->
-            <h4 style="margin-top: 24px; margin-bottom: 12px; font-family: var(--font-display); color: var(--forest-deep);">Saved Infrastructure</h4>
-            <div class="infra-list" id="infraList">
-                <?php
-                $infraResult = $conn->prepare("SELECT * FROM infrastructure_polygons WHERE application_id = ? ORDER BY created_at DESC LIMIT 20");
-                $infraResult->bind_param("i", $app_id);
-                $infraResult->execute();
-                $infraListResult = $infraResult->get_result();
-                while ($infra = $infraListResult->fetch_assoc()): ?>
-                <div class="infra-item" data-id="<?= $infra['id'] ?>" data-coords="<?= htmlspecialchars($infra['coordinates']) ?>">
-                    <div class="infra-info">
-                        <div class="infra-icon <?= $infra['infrastructure_type'] ?>">
-                            <i class="fas fa-<?= $infra['infrastructure_type'] === 'residential' ? 'home' : ($infra['infrastructure_type'] === 'commercial' ? 'store' : ($infra['infrastructure_type'] === 'agricultural' ? 'seedling' : ($infra['infrastructure_type'] === 'industrial' ? 'factory' : ($infra['infrastructure_type'] === 'institutional' ? 'university' : 'layer-group')))) ?>"></i>
-                        </div>
-                        <div class="infra-details">
-                            <h4><?= htmlspecialchars($infra['name']) ?></h4>
-                            <p><?= htmlspecialchars($infra['infrastructure_type']) ?> — <?= htmlspecialchars($infra['description'] ?? 'No description') ?></p>
-                            <?php if (!empty($infra['area_sqm']) && $infra['area_sqm'] > 0): ?>
-                            <p style="font-size: 11px; color: var(--forest); margin-top: 4px;"><i class="fas fa-ruler-combined"></i> <?= number_format($infra['area_sqm'], 2) ?> sqm</p>
-                            <?php endif; ?>
-                            <?php if (!empty($infra['street']) || !empty($infra['barangay'])): ?>
-                            <p style="font-size: 11px; color: var(--muted); margin-top: 4px;">
-                                <i class="fas fa-map-marker-alt"></i> 
-                                <?= htmlspecialchars(($infra['street'] ?? '') . ( !empty($infra['street']) && !empty($infra['barangay']) ? ', ' : '') . ($infra['barangay'] ?? '') . ', Pontevedra'); ?>
-                            </p>
-                            <?php endif; ?>
-                        </div>
-                    </div>
-                    <div class="infra-actions">
-                        <button class="infra-btn view" onclick="viewInfra(<?= $infra['id'] ?>)"><i class="fas fa-eye"></i> View</button>
-                        <button class="infra-btn delete" onclick="deleteInfra(<?= $infra['id'] ?>)"><i class="fas fa-trash"></i></button>
-                    </div>
-                </div>
-                <?php endwhile; ?>
-            </div>
+        </div>
+
+
         </div>
 
         <!-- Blank Form to Insert Assessment Data -->
@@ -928,688 +1049,274 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['insert_assessment']))
         </div>
     </div>
 </div>
+        <!-- Lot Tools Modal — redesigned -->
+        <div class="lot-tools-modal" id="lotToolsModal">
+            <div class="lot-tools-modal-content" style="width:360px;padding:28px;gap:0;">
 
-<div id="areaModal" class="modal-overlay">
-    <div class="modal-box">
-        <h4><i class="fas fa-ruler-combined"></i> Enter Area</h4>
-        <div class="area-display" id="areaDisplay">Calculated: 0 sqm</div>
-        <div class="form-group">
-            <label>Square Meters</label>
-            <input type="number" id="infraArea" step="0.01" placeholder="Enter area in square meters" required>
-        </div>
-        <div class="modal-actions">
-            <button type="button" class="btn-primary" style="background: #ccc;" onclick="closeAreaModal()">Cancel</button>
-            <button type="button" class="btn-primary" onclick="confirmArea()">Confirm</button>
-        </div>
-    </div>
+                <button type="button" id="closeLotToolsModalBtn" style="
+                    position:absolute;top:14px;right:14px;
+                    border:none;background:rgba(155,28,28,0.1);
+                    border-radius:50%;width:30px;height:30px;
+                    color:var(--crimson);cursor:pointer;font-size:13px;
+                    display:flex;align-items:center;justify-content:center;
+                "><i class="fas fa-times"></i></button>
+
+                <!-- Header -->
+                <div style="margin-bottom:20px;">
+                    <div style="font-family:var(--font-display);font-size:20px;font-weight:700;color:var(--forest-deep);margin-bottom:4px;">
+                        Lot Drawing Tools
+                    </div>
+                    <div style="font-size:11px;font-family:var(--font-mono);color:var(--muted);letter-spacing:0.06em;">
+                        <?= htmlspecialchars(strtoupper($brgy ?: 'Project Barangay')) ?> · <?= htmlspecialchars(strtoupper($app['building_type'])) ?>
+                    </div>
+                </div>
+
 </div>
+<div id="areaModal" class="modal-overlay">
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://unpkg.com/leaflet-draw@1.0.4/dist/leaflet.draw.js"></script>
+    <div class="modal-box">
+
+        <h4>
+            <i class="fas fa-map-marked-alt"></i>
+            Submitted Lot Information
+        </h4>
+
+        <!-- AUTO DETECTED SUMMARY -->
+        <div id="areaDetectedSummary" style="
+            background: var(--forest-pale);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-md);
+            padding: 12px 16px;
+            margin-bottom: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 6px;
+        ">
+
+            <div style="
+                display:flex;
+                align-items:center;
+                gap:8px;
+                font-size:12px;
+                color:var(--forest-deep);
+            ">
+                <i class="fas fa-map-marker-alt"
+                   style="color:var(--gold);"></i>
+
+                <span>
+                    Barangay:
+                    <strong id="detectedBarangay">—</strong>
+                </span>
+            </div>
+
+            <div style="
+                display:flex;
+                align-items:center;
+                gap:8px;
+                font-size:12px;
+                color:var(--forest-deep);
+            ">
+                <i class="fas fa-ruler-combined"
+                   style="color:var(--gold);"></i>
+
+                <span>
+                    Area:
+                    <strong id="detectedArea">—</strong>
+                </span>
+            </div>
+
+        </div>
+
+        <!-- READ ONLY DETAILS -->
+        <div style="
+            display:flex;
+            flex-direction:column;
+            gap:12px;
+            margin-bottom:16px;
+        ">
+
+            <div class="form-group" style="margin:0;">
+
+                <label>Street</label>
+
+                <input
+                    type="text"
+                    value="<?= htmlspecialchars($app['street'] ?? '') ?>"
+                    readonly
+                    style="
+                        background:#f5f5f5;
+                        cursor:not-allowed;
+                    "
+                >
+
+            </div>
+
+            <div class="form-group" style="margin:0;">
+
+                <label>Barangay</label>
+
+                <input
+                    type="text"
+                    value="<?= htmlspecialchars($app['barangay'] ?? '') ?>"
+                    readonly
+                    style="
+                        background:#f5f5f5;
+                        cursor:not-allowed;
+                    "
+                >
+
+            </div>
+
+            <div class="form-group" style="margin:0;">
+
+                <label>Coordinates Uploaded</label>
+
+                <textarea
+                    rows="5"
+                    readonly
+                    style="
+                        background:#f5f5f5;
+                        cursor:not-allowed;
+                        resize:none;
+                        font-size:11px;
+                    "
+                ><?= htmlspecialchars($app['lot_corners_json'] ?? '') ?></textarea>
+
+            </div>
+
+        </div>
+
+        <!-- ACTIONS -->
+        <div class="modal-actions">
+
+            <button
+                type="button"
+                class="btn-primary"
+                style="
+                    background:#ccc;
+                    color:#333;
+                "
+                onclick="closeAreaModal()"
+            >
+                <i class="fas fa-times"></i>
+                Close
+            </button>
+
+        </div>
+
+    </div>
+
+</div>
 <script>
 function updateDateTime() {
     const now = new Date();
-    const options = { weekday: 'short', year: 'numeric', month: 'short', day: '2-digit' };
-    document.getElementById('currentDate').textContent = now.toLocaleDateString('en-US', options);
-    document.getElementById('currentTime').textContent = now.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    document.getElementById('currentDate').textContent =
+        now.toLocaleDateString('en-US',{weekday:'short',year:'numeric',month:'short',day:'2-digit'});
+    document.getElementById('currentTime').textContent =
+        now.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
 }
 updateDateTime();
 setInterval(updateDateTime, 1000);
+</script>
 
-// Infrastructure Map
-const infraMap = L.map('infraMap').setView([10.3678, 122.8703], 13);
-const pontevedraBoundaryUrl = 'static/geojson/pontevedra_boundary.geojson';
-const barangayLayerUrl = 'static/geojson/pontevedra_barangays.geojson';
-const landUseLayerUrl = 'static/geojson/pontevedra_landuse.geojson';
-let pontevedraBoundaryGeojson = null;
-let barangaysGeojson = null;
-let landUseGeojson = null;
-let boundaryLayer = null;
-let barangayVisualLayer = null;
-let selectedBarangayFeature = null;
+<script>
+    window.currentAppId        = <?= $app_id ?>;
+    window.currentUserId       = <?= $_SESSION['user_id'] ?>;
+    window.currentBuildingType = <?= json_encode(strtolower(trim($app['building_type']))) ?>;
+    window.currentBarangay     = <?= json_encode(strtolower($brgy)) ?>;
+    window.clientLotCoordinates =
+    <?= json_encode(
+        json_decode(
+            $app['lot_corners_json'] ?? '[]',
+            true
+        )
+    ); ?>;
+</script>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<script src="static/js/admin-dashboard-gis.js"></script>
+<script>
+(function(){
+    'use strict';
 
-const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '© OpenStreetMap',
-    maxZoom: 19
-});
+    window.__infraPolygonDrawn = false;
+    if (
+        Array.isArray(window.clientLotCoordinates) &&
+        window.clientLotCoordinates.length >= 3
+    ) {
 
-const satelliteLayer = L.tileLayer('http://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-    attribution: '© Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community',
-    maxZoom: 18
-});
+        window.__infraPolygonDrawn = true;
 
-let isSatelliteView = localStorage.getItem('mapView') === 'satellite';
-if (isSatelliteView) {
-    osmLayer.remove();
-    satelliteLayer.addTo(infraMap);
-    document.getElementById('toggleMapView').innerHTML = '<i class="fas fa-map"></i> Map View';
-    document.getElementById('toggleMapView').style.background = 'linear-gradient(135deg, #1e6e35, #2a8a44)';
-} else {
-    osmLayer.addTo(infraMap);
-}
-
-document.getElementById('toggleMapView').addEventListener('click', function() {
-    if (isSatelliteView) {
-        infraMap.removeLayer(satelliteLayer);
-        osmLayer.addTo(infraMap);
-        this.innerHTML = '<i class="fas fa-satellite"></i> Satellite View';
-        this.style.background = '';
-        localStorage.setItem('mapView', 'map');
-    } else {
-        infraMap.removeLayer(osmLayer);
-        satelliteLayer.addTo(infraMap);
-        this.innerHTML = '<i class="fas fa-map"></i> Map View';
-        this.style.background = 'linear-gradient(135deg, #1e6e35, #2a8a44)';
-        localStorage.setItem('mapView', 'satellite');
     }
-    isSatelliteView = !isSatelliteView;
-});
 
-const drawnItems = new L.FeatureGroup();
-infraMap.addLayer(drawnItems);
+    function updateInfraUi(hasPolygon) {
+        const saveBtn      = document.getElementById('saveInfraBtn');
+        const saveHint     = document.getElementById('saveInfraHint');
+        const statusText   = document.getElementById('infraStatusText');
+        const badge        = document.getElementById('polygonDrawnBadge');
+        const drawBtnLabel = document.getElementById('drawBtnLabel');
+        const modalStatus  = document.getElementById('modalPolygonStatusText');
 
-const drawControl = new L.Control.Draw({
-    draw: {
-        polygon: true,
-        polyline: false,
-        circle: false,
-        circlemarker: false,
-        marker: false,
-        rectangle: false
-    },
-    edit: {
-        featureGroup: drawnItems
-    }
-});
-infraMap.addControl(drawControl);
-
-async function fetchGeoJson(url) {
-    const response = await fetch(url, { credentials: 'same-origin' });
-    if (!response.ok) {
-        throw new Error('Failed to load ' + url);
-    }
-    return response.json();
-}
-
-async function loadGeoLayers() {
-    try {
-        const [boundaryData, barangaysData, landUseData] = await Promise.all([
-            fetchGeoJson(pontevedraBoundaryUrl),
-            fetchGeoJson(barangayLayerUrl),
-            fetchGeoJson(landUseLayerUrl)
-        ]);
-
-        pontevedraBoundaryGeojson = boundaryData;
-        barangaysGeojson = barangaysData;
-        landUseGeojson = landUseData;
-
-        boundaryLayer = L.geoJSON(boundaryData, {
-            style: {
-                color: '#1e6e35',
-                weight: 2,
-                fillOpacity: 0.06
-            }
-        }).addTo(infraMap);
-
-        const bounds = boundaryLayer.getBounds();
-        if (bounds.isValid()) {
-            infraMap.fitBounds(bounds.pad(0.03));
-            infraMap.setMaxBounds(bounds.pad(0.08));
-            infraMap.options.maxBoundsViscosity = 1.0;
+        if (hasPolygon) {
+            if (saveBtn)      { saveBtn.disabled = false; saveBtn.style.opacity = '1'; saveBtn.style.cursor = 'pointer'; }
+            if (saveHint)     { saveHint.textContent = 'Polygon saved.'; saveHint.style.color = 'var(--forest)'; }
+            if (statusText)   statusText.innerHTML = '<i class="fas fa-check-circle" style="color:var(--forest);"></i> Infrastructure saved successfully.';
+            if (badge)        badge.style.display = 'flex';
+            if (drawBtnLabel) drawBtnLabel.textContent = 'Redraw Lot';
+            if (modalStatus)  modalStatus.textContent = 'Polygon saved. Delete it to redraw.';
+            if (startBtn)     { startBtn.style.opacity = '0.5'; startBtn.style.cursor = 'not-allowed'; }
+        } else {
+            if (saveBtn)      { saveBtn.disabled = true; saveBtn.style.opacity = '0.5'; saveBtn.style.cursor = 'not-allowed'; }
+            if (saveHint)     { saveHint.textContent = 'Draw a polygon first to enable saving.'; saveHint.style.color = 'var(--muted)'; }
+            if (statusText)   statusText.innerHTML = 'No polygon drawn yet. Click <strong>Draw Client Lot</strong> to begin.';
+            if (badge)        badge.style.display = 'none';
+            if (drawBtnLabel) drawBtnLabel.textContent = 'Draw Client Lot';
+            if (modalStatus)  modalStatus.textContent = 'No polygon drawn yet.';
+            if (startBtn)     { startBtn.style.opacity = '1'; startBtn.style.cursor = 'pointer'; }
         }
+    }
 
-        barangayVisualLayer = L.geoJSON(barangaysData, {
-            style: function() {
-                return { color: '#1e6e35', weight: 1, fillColor: '#1e6e35', fillOpacity: 0.03 };
-            }
-        }).addTo(infraMap);
 
-        L.geoJSON(landUseData, {
 
-            style: function(feature) {
 
-                const landType = (
-                    feature.properties &&
-                    feature.properties.land_type || ''
-                ).toLowerCase();
 
-                let fillColor = '#86efac'; // default agricultural green
-
-                // RESIDENTIAL → LIGHT BLUE
-                if (landType === 'residential') {
-                    fillColor = '#7dd3fc';
+    // After GIS file's confirmArea() succeeds → set polygon drawn
+    // We wrap the original confirmArea to hook into its .then()
+    const _origConfirmArea = window.confirmArea;
+    window.confirmArea = function() {
+        // Grab the save button in areaModal, watch for modal closing as signal of success
+        const observer = new MutationObserver(function(mutations) {
+            mutations.forEach(function(m) {
+                if (m.type === 'attributes' && m.attributeName === 'class') {
+                    const modal = document.getElementById('areaModal');
+                    if (modal && !modal.classList.contains('active')) {
+                        // Modal closed — check if it was a save (state.clientLotPolygon still exists)
+                        // Give it a tick to let GIS state settle
+                        setTimeout(function() {
+                            if (window.__pendingSave) {
+                                window.__infraPolygonDrawn = true;
+                                window.__pendingSave = false;
+                                updateInfraUi(true);
+                            }
+                        }, 100);
+                        observer.disconnect();
+                    }
                 }
-
-                // COMMERCIAL → LIGHT ORANGE
-                else if (landType === 'commercial') {
-                    fillColor = '#fdba74';
-                }
-
-                // AGRICULTURAL → GREEN
-                else if (landType === 'agricultural') {
-                    fillColor = '#86efac';
-                }
-
-                return {
-                    color: fillColor,
-                    weight: 2,
-                    fillColor: fillColor,
-                    fillOpacity: 0.35
-                };
-
-            },
-
-            onEachFeature: function(feature, layer) {
-
-                const landType =
-                    feature.properties.land_type || 'Unknown';
-
-                layer.bindPopup(
-                    '<b>Land Type:</b> ' + landType
-                );
-
-            }
-
-        }).addTo(infraMap);
-
-        const selected = document.getElementById('infraBarangay').value;
-        if (selected) {
-            applyBarangaySelection(selected);
-        }
-
-        autoDetectBarangayFromAddress();
-    } catch (error) {
-        console.error(error);
-        document.getElementById('zoningInfo').textContent = 'Warning: zoning layers failed to load. Check GeoJSON files in static/geojson.';
-        document.getElementById('zoningInfo').style.color = 'var(--crimson)';
-    }
-}
-
-function getBarangayFeatureByName(name) {
-    if (!barangaysGeojson || !Array.isArray(barangaysGeojson.features)) return null;
-    const target = String(name || '').trim().toLowerCase();
-    for (let i = 0; i < barangaysGeojson.features.length; i++) {
-        const feature = barangaysGeojson.features[i];
-        const props = feature.properties || {};
-        const candidates = [
-            props.barangay_name,
-            props.NAME_3,
-            props.name,
-            props.brgy_name
-        ];
-        for (let j = 0; j < candidates.length; j++) {
-            const featureName = String(candidates[j] || '').trim().toLowerCase();
-            if (featureName && featureName === target) {
-                return feature;
-            }
-        }
-    }
-    return null;
-}
-
-function applyBarangaySelection(name) {
-    selectedBarangayFeature = getBarangayFeatureByName(name);
-    const zoningInfoEl = document.getElementById('zoningInfo');
-
-    if (!barangayVisualLayer) return;
-
-    barangayVisualLayer.eachLayer(function(layer) {
-        const featureName = String((layer.feature.properties && layer.feature.properties.barangay_name) || '').trim().toLowerCase();
-        const isSelected = selectedBarangayFeature && featureName === String(name).trim().toLowerCase();
-        layer.setStyle(
-            isSelected
-                ? { color: '#d4a017', weight: 3, fillColor: '#d4a017', fillOpacity: 0.22 }
-                : { color: '#1e6e35', weight: 0, fillColor: '#1e6e35', fillOpacity: 0 }
-        );
-    });
-
-    if (selectedBarangayFeature) {
-        if (zoningInfoEl) {
-            zoningInfoEl.textContent = 'Selected barangay: ' + name + '. Draw inside this barangay to auto-fill land type.';
-            zoningInfoEl.style.color = 'var(--forest-mid)';
-        }
-        const selectedLayer = L.geoJSON(selectedBarangayFeature);
-        const selectedBounds = selectedLayer.getBounds();
-        if (selectedBounds.isValid()) {
-            infraMap.fitBounds(selectedBounds.pad(0.05));
-            infraMap.setMaxBounds(selectedBounds.pad(0.10));
-            infraMap.options.maxBoundsViscosity = 1.0;
-        }
-    } else if (boundaryLayer) {
-        if (name && zoningInfoEl) {
-            zoningInfoEl.textContent = 'Selected barangay is not found in barangay GeoJSON. Update static/geojson/pontevedra_barangays.geojson.';
-            zoningInfoEl.style.color = 'var(--crimson)';
-        } else if (zoningInfoEl) {
-            zoningInfoEl.textContent = 'Draw a polygon inside Pontevedra boundary. Barangay and land type are auto-identified from GeoJSON zoning layers.';
-            zoningInfoEl.style.color = 'var(--muted)';
-        }
-        const municipalityBounds = boundaryLayer.getBounds();
-        if (municipalityBounds.isValid()) {
-            infraMap.fitBounds(municipalityBounds.pad(0.03));
-            infraMap.setMaxBounds(municipalityBounds.pad(0.08));
-            infraMap.options.maxBoundsViscosity = 1.0;
-        }
-    }
-}
-
-// Save to localStorage functions
-function saveInfraData() {
-    const data = {
-        infraType: document.getElementById('infraType').value,
-        infraStreet: document.getElementById('infraStreet').value,
-        infraBarangay: document.getElementById('infraBarangay').value,
-        infraArea: document.getElementById('infraAreaHidden').value
+            });
+        });
+        const areaModal = document.getElementById('areaModal');
+        if (areaModal) observer.observe(areaModal, { attributes: true });
+        window.__pendingSave = true;
+        _origConfirmArea.apply(this, arguments);
     };
-    localStorage.setItem('infraData', JSON.stringify(data));
-    
-    const layers = drawnItems.getLayers();
-    if (layers.length > 0) {
-        const coords = JSON.stringify(layers[0].getLatLngs()[0].map(function(ll) {
-            return [ll.lat, ll.lng];
-        }));
-        localStorage.setItem('infraCoords', coords);
-    }
-}
-function autoDetectBarangayFromAddress() {
 
-    const streetInput = document.getElementById('infraStreet');
-    const barangaySelect = document.getElementById('infraBarangay');
-
-    if (!streetInput || !barangaySelect) {
-        return;
-    }
-
-    const address = String(streetInput.value || '')
-        .replace(/,/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-        .toLowerCase();
-
-    if (!address || !barangaysGeojson) {
-        return;
-    }
-
-    let detectedBarangay = '';
-
-    barangaysGeojson.features.forEach(function(feature) {
-
-        const props = feature.properties || {};
-
-        const names = [
-            props.barangay_name,
-            props.NAME_3,
-            props.name,
-            props.brgy_name
-        ];
-
-        names.forEach(function(name) {
-
-            if (!name) return;
-
-            const cleanName = String(name)
-                .trim()
-                .toLowerCase();
-
-            if (
-                cleanName &&
-                address.includes(cleanName)
-            ) {
-                detectedBarangay = name;
-            }
-
+    // If user clicks Cancel in areaModal, clear pending save
+    document.querySelector('#areaModal .modal-actions button:first-child')
+        ?.addEventListener('click', function() {
+            window.__pendingSave = false;
         });
 
-    });
-
-    if (detectedBarangay) {
-
-        barangaySelect.value = detectedBarangay;
-
-        applyBarangaySelection(detectedBarangay);
-
-        saveInfraData();
-
-        console.log(
-            'Detected barangay:',
-            detectedBarangay
-        );
-
-    }
-
-}
-function loadInfraData() {
-    const savedData = localStorage.getItem('infraData');
-    if (savedData) {
-        const data = JSON.parse(savedData);
-        if (data.infraType) document.getElementById('infraType').value = data.infraType;
-        if (data.infraStreet) document.getElementById('infraStreet').value = data.infraStreet;
-        if (data.infraBarangay) document.getElementById('infraBarangay').value = data.infraBarangay;
-    }
-    
-    const savedCoords = localStorage.getItem('infraCoords');
-    if (savedCoords) {
-        const coords = JSON.parse(savedCoords);
-        const color = getInfraColor(document.getElementById('infraType').value) || '#1e6e35';
-        const polygon = L.polygon(coords, { color: color, fillColor: color, fillOpacity: 0.4 }).addTo(drawnItems);
-        infraMap.fitBounds(polygon.getBounds());
-    }
-}
-
-// Load saved data on page load
-loadInfraData();
-loadGeoLayers();
-
-// Auto-save on input changes
-document.getElementById('infraType').addEventListener('change', saveInfraData);
-document.getElementById('infraStreet').addEventListener('input', function() {
-
-    saveInfraData();
-
-    autoDetectBarangayFromAddress();
-
-});
-document.getElementById('infraBarangay').addEventListener('change', function() {
-    saveInfraData();
-    applyBarangaySelection(this.value);
-});
-
-function getInfraColor(type) {
-    const colors = {
-        'residential': '#1e6e35',
-        'commercial': '#d4a017',
-        'agricultural': '#7c9f2a'
-    };
-    return colors[type] || '#6b7280';
-}
-
-function ringContainsPoint(ring, lng, lat) {
-    let inside = false;
-    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-        const xi = Number(ring[i][0]);
-        const yi = Number(ring[i][1]);
-        const xj = Number(ring[j][0]);
-        const yj = Number(ring[j][1]);
-        const intersect = (yi > lat) !== (yj > lat) && (lng < ((xj - xi) * (lat - yi)) / (yj - yi) + xi);
-        if (intersect) inside = !inside;
-    }
-    return inside;
-}
-
-function polygonContainsPoint(polygonCoordinates, lng, lat) {
-    if (!Array.isArray(polygonCoordinates) || polygonCoordinates.length === 0) return false;
-    const inOuter = ringContainsPoint(polygonCoordinates[0], lng, lat);
-    if (!inOuter) return false;
-    for (let i = 1; i < polygonCoordinates.length; i++) {
-        if (ringContainsPoint(polygonCoordinates[i], lng, lat)) return false;
-    }
-    return true;
-}
-
-function geometryContainsPoint(geometry, lng, lat) {
-    if (!geometry || !geometry.type || !geometry.coordinates) return false;
-    if (geometry.type === 'Polygon') return polygonContainsPoint(geometry.coordinates, lng, lat);
-    if (geometry.type === 'MultiPolygon') {
-        return geometry.coordinates.some(function(poly) {
-            return polygonContainsPoint(poly, lng, lat);
-        });
-    }
-    return false;
-}
-
-function identifyFeatureByPoint(featureCollection, lng, lat, key) {
-    if (!featureCollection || !Array.isArray(featureCollection.features)) return '';
-    for (let i = 0; i < featureCollection.features.length; i++) {
-        const feature = featureCollection.features[i];
-        if (geometryContainsPoint(feature.geometry, lng, lat)) {
-            return (feature.properties && feature.properties[key]) ? String(feature.properties[key]) : '';
-        }
-    }
-    return '';
-}
-
-function identifyFeatureByPointAnyKey(featureCollection, lng, lat, keys) {
-    if (!featureCollection || !Array.isArray(featureCollection.features)) return '';
-    for (let i = 0; i < featureCollection.features.length; i++) {
-        const feature = featureCollection.features[i];
-        if (!geometryContainsPoint(feature.geometry, lng, lat)) continue;
-        const props = feature.properties || {};
-        for (let k = 0; k < keys.length; k++) {
-            const value = props[keys[k]];
-            if (value !== undefined && value !== null && String(value).trim() !== '') {
-                return String(value);
-            }
-        }
-    }
-    return '';
-}
-
-function getPolygonCentroid(latlngs) {
-    let latSum = 0;
-    let lngSum = 0;
-    latlngs.forEach(function(ll) {
-        latSum += ll.lat;
-        lngSum += ll.lng;
-    });
-    return {
-        lat: latSum / latlngs.length,
-        lng: lngSum / latlngs.length
-    };
-}
-
-function autoFillZoningFieldsFromLayer(layer) {
-    if (!layer) return;
-    const typeInput = document.getElementById('infraType');
-    const barangayInput = document.getElementById('infraBarangay');
-    const latlngs = layer.getLatLngs()[0];
-    if (!latlngs || !latlngs.length) return;
-
-    const centroid = getPolygonCentroid(latlngs);
-    const selectedBarangay = String(barangayInput.value || '').trim();
-    let detectedBarangay = selectedBarangay;
-    if (!detectedBarangay) {
-        detectedBarangay = identifyFeatureByPointAnyKey(
-            barangaysGeojson,
-            centroid.lng,
-            centroid.lat,
-            ['barangay_name', 'NAME_3', 'name', 'brgy_name']
-        );
-    }
-    const detectedLandTypeRaw = identifyFeatureByPoint(landUseGeojson, centroid.lng, centroid.lat, 'land_type');
-    const detectedLandType = String(detectedLandTypeRaw || '').toLowerCase();
-
-    if (detectedBarangay) {
-        barangayInput.value = detectedBarangay;
-    }
-
-    if (['commercial', 'residential', 'agricultural'].includes(detectedLandType)) {
-        typeInput.value = detectedLandType;
-        const detectedColor = getInfraColor(detectedLandType);
-        layer.setStyle({ color: detectedColor, fillColor: detectedColor, fillOpacity: 0.4 });
-    }
-}
-
-function isPolygonInsidePontevedra(latlngs) {
-    if (!pontevedraBoundaryGeojson || !Array.isArray(pontevedraBoundaryGeojson.features)) {
-        return true;
-    }
-    return latlngs.every(function(ll) {
-        return pontevedraBoundaryGeojson.features.some(function(feature) {
-            return geometryContainsPoint(feature.geometry, ll.lng, ll.lat);
-        });
-    });
-}
-
-function isPolygonInsideSelectedBarangay(latlngs) {
-    if (!selectedBarangayFeature) return true;
-    return latlngs.every(function(ll) {
-        return geometryContainsPoint(selectedBarangayFeature.geometry, ll.lng, ll.lat);
-    });
-}
-
-function calculateArea(latlngs) {
-    let area = 0;
-    const n = latlngs.length;
-    if (n < 3) return 0;
-    for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n;
-        const lat1 = latlngs[i].lat * Math.PI / 180;
-        const lat2 = latlngs[j].lat * Math.PI / 180;
-        const lng1 = latlngs[i].lng * Math.PI / 180;
-        const lng2 = latlngs[j].lng * Math.PI / 180;
-        area += lng1 * lat2 - lng2 * lat1;
-    }
-    area = Math.abs(area / 2);
-    const R = 6371000;
-    area = area * R * R;
-    return area;
-}
-
-function closeAreaModal() {
-    document.getElementById('areaModal').classList.remove('active');
-    document.getElementById('infraArea').value = '';
-    drawnItems.clearLayers();
-    localStorage.removeItem('infraData');
-    localStorage.removeItem('infraCoords');
-}
-
-function confirmArea() {
-    const area = document.getElementById('infraArea').value;
-    if (!area || area <= 0) {
-        alert('Please enter a valid area');
-        return;
-    }
-    document.getElementById('infraAreaHidden').value = area;
-    document.getElementById('areaModal').classList.remove('active');
-    document.getElementById('infraArea').value = '';
-    autoFillZoningFieldsFromLayer(currentDrawnLayer);
-    saveInfraData();
-}
-
-let currentDrawnLayer = null;
-
-infraMap.on(L.Draw.Event.CREATED, function(e) {
-    drawnItems.clearLayers();
-    const typeInput = document.getElementById('infraType');
-    const type = typeInput.value || 'residential';
-    const color = getInfraColor(type);
-    e.layer.setStyle({ color: color, fillColor: color, fillOpacity: 0.4 });
-    
-    const latlngs = e.layer.getLatLngs()[0];
-    if (!isPolygonInsidePontevedra(latlngs)) {
-        alert('Polygon must be inside Pontevedra municipal boundary.');
-        return;
-    }
-    if (!isPolygonInsideSelectedBarangay(latlngs)) {
-        alert('Polygon must be inside the selected barangay.');
-        return;
-    }
-
-    autoFillZoningFieldsFromLayer(e.layer);
-    if (!typeInput.value) {
-        typeInput.value = 'residential';
-    }
-
-    drawnItems.addLayer(e.layer);
-    currentDrawnLayer = e.layer;
-
-    const areaSqM = calculateArea(latlngs);
-    document.getElementById('areaDisplay').textContent = 'Calculated: ' + areaSqM.toFixed(2) + ' sqm';
-    document.getElementById('infraArea').value = areaSqM.toFixed(2);
-    document.getElementById('infraAreaHidden').value = areaSqM.toFixed(2);
-    document.getElementById('areaModal').classList.add('active');
-    saveInfraData();
-});
-
-document.getElementById('saveInfraBtn').addEventListener('click', function() {
-    const layers = drawnItems.getLayers();
-    if (layers.length === 0) {
-        alert('Please draw a polygon first');
-        return;
-    }
-    const areaHidden = document.getElementById('infraAreaHidden').value;
-    if (!areaHidden || areaHidden <= 0) {
-        alert('Please enter the square meters in the popup');
-        document.getElementById('areaModal').classList.add('active');
-        return;
-    }
-    const type = document.getElementById('infraType').value;
-    const barangay = document.getElementById('infraBarangay').value;
-    
-    if (!type || !['commercial', 'residential', 'agricultural'].includes(type)) {
-        alert('Land type must be detected as commercial, residential, or agricultural.');
-        return;
-    }
-    if (!barangay) {
-        alert('Barangay could not be identified. Update barangay GeoJSON boundaries and draw again.');
-        return;
-    }
-    
-    const name = type.charAt(0).toUpperCase() + type.slice(1) + ' Area';
-    const areaVal = document.getElementById('infraAreaHidden').value;
-    const description = areaVal ? areaVal + ' sqm' : '';
-    
-    const coords = JSON.stringify(layers[0].getLatLngs()[0].map(function(ll) {
-        return [ll.lat, ll.lng];
-    }));
-    
-    const urlParams = new URLSearchParams(window.location.search);
-    const infraAppId = urlParams.get('id') || '0';
-    
-    const formData = new FormData();
-    formData.append('save_infra', '1');
-    formData.append('name', name);
-    formData.append('type', type);
-    formData.append('description', description);
-    formData.append('street', document.getElementById('infraStreet').value);
-    formData.append('barangay', barangay);
-    formData.append('coordinates', coords);
-    formData.append('infra_app_id', infraAppId);
-    formData.append('area_sqm', document.getElementById('infraAreaHidden').value || '');
-
-        fetch('admin_insert_data.php?id=' + infraAppId, {
-        method: 'POST',
-        body: formData
-    })
-    .then(r => r.text())
-    .then(function() {
-        document.getElementById('infraStreet').value = '';
-        document.getElementById('infraBarangay').value = '';
-        document.getElementById('infraAreaHidden').value = '';
-        document.getElementById('infraType').value = '';
-        localStorage.removeItem('infraData');
-        localStorage.removeItem('infraCoords');
-        location.reload();
-    })
-    .catch(function(error) {
-        alert('Error saving infrastructure. Please try again.');
-    });
-});
-
-function viewInfra(id) {
-    const item = document.querySelector('.infra-item[data-id="' + id + '"]');
-    if (item) {
-        const coords = JSON.parse(item.dataset.coords);
-        drawnItems.clearLayers();
-        const polygon = L.polygon(coords, {color: '#d4a017', fillOpacity: 0.3}).addTo(drawnItems);
-        infraMap.fitBounds(polygon.getBounds());
-    }
-}
-
-function deleteInfra(id) {
-    if (confirm('Delete this infrastructure?')) {
-        const formData = new FormData();
-        formData.append('delete_infra', '1');
-        formData.append('id', id);
-        fetch(window.location.href, {
-            method: 'POST',
-            body: formData
-        })
-        .then(r => r.text())
-        .then(function() {
-            location.reload();
-        });
-    }
-}
+    updateInfraUi(window.__infraPolygonDrawn);
+})();
 </script>
 </body>
 </html>

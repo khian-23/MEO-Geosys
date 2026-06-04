@@ -5,6 +5,17 @@ if ($conn->connect_error) {
     die("Connection failed: " . $conn->connect_error);
 }
 
+function ensure_column(mysqli $conn, string $table, string $column, string $definition): void
+{
+    $tableEsc = $conn->real_escape_string($table);
+    $columnEsc = $conn->real_escape_string($column);
+    $check = $conn->query("SHOW COLUMNS FROM `{$tableEsc}` LIKE '{$columnEsc}'");
+
+    if ($check && $check->num_rows === 0) {
+        $conn->query("ALTER TABLE `{$tableEsc}` ADD COLUMN `{$column}` {$definition}");
+    }
+}
+
 // Create applications table if not exists
 $conn->query("CREATE TABLE IF NOT EXISTS applications (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -23,6 +34,17 @@ $conn->query("CREATE TABLE IF NOT EXISTS applications (
     INDEX idx_user_id (user_id),
     INDEX idx_status (status)
 )");
+
+ensure_column($conn, 'applications', 'latitude', 'DECIMAL(10,7) NULL AFTER project_location');
+ensure_column($conn, 'applications', 'longitude', 'DECIMAL(10,7) NULL AFTER latitude');
+ensure_column($conn, 'applications', 'mapped_address', 'VARCHAR(255) NULL AFTER longitude');
+ensure_column($conn, 'applications', 'barangay_name', 'VARCHAR(120) NULL AFTER mapped_address');
+ensure_column($conn, 'applications', 'lot_corners_json', 'LONGTEXT NULL AFTER barangay_name');
+ensure_column($conn, 'applications', 'lot_area_sqm', 'DECIMAL(12,2) NULL AFTER lot_corners_json');
+ensure_column($conn, 'applications', 'location_capture_mode', 'VARCHAR(50) NULL AFTER lot_area_sqm');
+ensure_column($conn, 'applications', 'source_system', "VARCHAR(50) NOT NULL DEFAULT 'web' AFTER location_capture_mode");
+ensure_column($conn, 'applications', 'external_application_id', 'INT NULL AFTER source_system');
+ensure_column($conn, 'applications', 'synced_at', 'TIMESTAMP NULL DEFAULT NULL AFTER external_application_id');
 
 // Create approved_applications table
 $conn->query("CREATE TABLE IF NOT EXISTS approved_applications (
@@ -46,6 +68,17 @@ $conn->query("CREATE TABLE IF NOT EXISTS approved_applications (
     INDEX idx_user_id (user_id),
     INDEX idx_application_id (application_id)
 )");
+
+ensure_column($conn, 'approved_applications', 'latitude', 'DECIMAL(10,7) NULL AFTER project_location');
+ensure_column($conn, 'approved_applications', 'longitude', 'DECIMAL(10,7) NULL AFTER latitude');
+ensure_column($conn, 'approved_applications', 'mapped_address', 'VARCHAR(255) NULL AFTER longitude');
+ensure_column($conn, 'approved_applications', 'barangay_name', 'VARCHAR(120) NULL AFTER mapped_address');
+ensure_column($conn, 'approved_applications', 'lot_corners_json', 'LONGTEXT NULL AFTER barangay_name');
+ensure_column($conn, 'approved_applications', 'lot_area_sqm', 'DECIMAL(12,2) NULL AFTER lot_corners_json');
+ensure_column($conn, 'approved_applications', 'location_capture_mode', 'VARCHAR(50) NULL AFTER lot_area_sqm');
+ensure_column($conn, 'approved_applications', 'source_system', "VARCHAR(50) NOT NULL DEFAULT 'web' AFTER location_capture_mode");
+ensure_column($conn, 'approved_applications', 'external_application_id', 'INT NULL AFTER source_system');
+ensure_column($conn, 'approved_applications', 'synced_at', 'TIMESTAMP NULL DEFAULT NULL AFTER external_application_id');
 
 // Create application_requirements table if not exists
 $conn->query("CREATE TABLE IF NOT EXISTS application_requirements (

@@ -30,11 +30,58 @@ if (isset($_POST['submit_application'])) {
     $project_location = $barangay . ', ' . $municipality . ', ' . $province;
     $building_type = $_POST['building_type'];
     $owner_name = $user['first_name'] . ' ' . ($user['middle_name'] ?? '') . ' ' . $user['last_name'];
+
+    /* ===== BUILDING COORDINATES ===== */
+    $coordinates = $_POST['coordinates'] ?? [];
+
+    $cleanCoordinates = [];
+
+    foreach ($coordinates as $coord) {
+        $lat = trim($coord['lat'] ?? '');
+        $lng = trim($coord['lng'] ?? '');
+
+        if ($lat !== '' && $lng !== '') {
+            $cleanCoordinates[] = [
+                (float)$lng,
+                (float)$lat
+            ];
+        }
+    }
+
+    // Must have at least 3 coordinates
+    if (count($cleanCoordinates) < 3) {
+        die('At least 3 coordinates are required.');
+    }
+
+    // Auto close polygon
+    $firstCoordinate = $cleanCoordinates[0];
+    $cleanCoordinates[] = $firstCoordinate;
+
+    $coordinates_json = json_encode($cleanCoordinates);
+    error_log(print_r($cleanCoordinates, true));
     
     // Insert into database
-    $stmt = $conn->prepare("INSERT INTO applications (user_id, reference_number, project_name, project_location, building_type, owner_name, status) VALUES (?, ?, ?, ?, ?, ?, 'pending')");
-    $stmt->bind_param("isssss", $user_id, $ref_number, $project_name, $project_location, $building_type, $owner_name);
-    
+    $stmt = $conn->prepare("INSERT INTO applications (
+        user_id,
+        reference_number,
+        project_name,
+        project_location,
+        building_type,
+        owner_name,
+        lot_corners_json,
+        status
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')");
+
+    $stmt->bind_param(
+        "issssss",
+        $user_id,
+        $ref_number,
+        $project_name,
+        $project_location,
+        $building_type,
+        $owner_name,
+        $coordinates_json
+    );   
     if ($stmt->execute()) {
         $_SESSION['application_submitted'] = true;
         $_SESSION['ref_number'] = $ref_number;
@@ -1004,6 +1051,22 @@ $joinDate = date("F d, Y", strtotime($user['created_at']));
             .page-header-card { flex-direction: column; align-items: flex-start; }
             .guidance-box { flex-direction: column; align-items: flex-start; }
         }
+        .coordinate-section {
+            margin-top: 20px;
+        }
+
+        .coordinate-row {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+
+        .coordinate-row input {
+            width: 100%;
+            padding: 12px;
+            border: 1px solid #ccc;
+            border-radius: 8px;
+        }
 
         @media (max-width: 600px) {
             .user-area { gap: 8px; }
@@ -1215,6 +1278,87 @@ $joinDate = date("F d, Y", strtotime($user['created_at']));
                                 <label class="form-label">Province</label>
                                 <input class="form-input" type="text" name="province" value="Negros Occidental" readonly>
                             </div>
+                            <!-- BUILDING COORDINATES -->
+                            <div class="form-group coordinate-section">
+                                <label class="form-label">
+                                    Building Coordinates
+                                </label>
+
+                                <small style="display:block; margin-bottom:12px; color:#666;">
+                                    Enter at least 3 coordinates.
+                                </small>
+
+                                <div id="coordinates-container">
+
+                                    <!-- Coordinate 1 -->
+                                    <div class="coordinate-row">
+                                        <input
+                                            type="number"
+                                            step="any"
+                                            name="coordinates[0][lat]"
+                                            placeholder="Longitude"
+                                            required
+                                        >
+
+                                        <input
+                                            type="number"
+                                            step="any"
+                                            name="coordinates[0][lng]"
+                                            placeholder="Latitude"
+                                            required
+                                        >
+                                    </div>
+
+                                    <!-- Coordinate 2 -->
+                                    <div class="coordinate-row">
+                                        <input
+                                            type="number"
+                                            step="any"
+                                            name="coordinates[1][lat]"
+                                            placeholder="Latitude"
+                                            required
+                                        >
+
+                                        <input
+                                            type="number"
+                                            step="any"
+                                            name="coordinates[1][lng]"
+                                            placeholder="Longitude"
+                                            required
+                                        >
+                                    </div>
+
+                                    <!-- Coordinate 3 -->
+                                    <div class="coordinate-row">
+                                        <input
+                                            type="number"
+                                            step="any"
+                                            name="coordinates[2][lat]"
+                                            placeholder="Latitude"
+                                            required
+                                        >
+
+                                        <input
+                                            type="number"
+                                            step="any"
+                                            name="coordinates[2][lng]"
+                                            placeholder="Longitude"
+                                            required
+                                        >
+                                    </div>
+
+                                </div>
+
+                                <button
+                                    type="button"
+                                    id="add-coordinate-btn"
+                                    class="download-btn"
+                                    style="margin-top:12px;"
+                                >
+                                    <i class="fas fa-plus"></i>
+                                    Add Coordinate
+                                </button>
+                            </div>
                         </div>
                         <button type="submit" name="submit_application" class="submit-btn">
                             <i class="fas fa-paper-plane"></i> Submit Application
@@ -1343,6 +1487,38 @@ $joinDate = date("F d, Y", strtotime($user['created_at']));
             if(e.target === m) m.style.display='none';
         });
     });
+let coordinateIndex = 3;
+
+const coordinatesContainer = document.getElementById('coordinates-container');
+const addCoordinateBtn = document.getElementById('add-coordinate-btn');
+
+addCoordinateBtn.addEventListener('click', () => {
+
+    const row = document.createElement('div');
+    row.className = 'coordinate-row';
+
+    row.innerHTML = `
+        <input
+            type="number"
+            step="any"
+            name="coordinates[${coordinateIndex}][lat]"
+            placeholder="Latitude"
+            required
+        >
+
+        <input
+            type="number"
+            step="any"
+            name="coordinates[${coordinateIndex}][lng]"
+            placeholder="Longitude"
+            required
+        >
+    `;
+
+    coordinatesContainer.appendChild(row);
+
+    coordinateIndex++;
+});
 </script>
 </body>
 </html>

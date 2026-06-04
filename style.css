@@ -1,0 +1,165 @@
+body {
+    margin: 0;
+    overflow: hidden;
+    font-family: "Segoe UI", sans-serif;
+    background: #edf1f5;
+}
+
+/* =========================
+   SIDEBAR
+========================= */
+
+#sidebar {
+    position: absolute;
+    top: 0;
+    left: 0;
+
+    width: 300px;
+    height: 100vh;
+
+    background: rgba(255,255,255,0.96);
+
+    backdrop-filter: blur(10px);
+
+    box-shadow: 2px 0 20px rgba(0,0,0,0.08);
+
+    z-index: 1000;
+
+    padding: 20px;
+    box-sizing: border-box;
+
+    overflow-y: auto;
+}
+
+.sidebar-header h1 {
+    margin: 0;
+    font-size: 24px;
+    color: #222;
+}
+
+.sidebar-header p {
+    margin-top: 5px;
+    color: #666;
+    font-size: 14px;
+}
+
+/* =========================
+   SEARCH
+========================= */
+
+.search-box {
+    margin-top: 25px;
+}
+
+.search-box input {
+    width: 100%;
+    padding: 12px;
+
+    border: none;
+    border-radius: 10px;
+
+    background: #f1f3f6;
+
+    font-size: 14px;
+
+    outline: none;
+}
+
+/* =========================
+   PANELS
+========================= */
+
+.panel {
+    margin-top: 25px;
+
+    background: #f8fafc;
+
+    padding: 15px;
+
+    border-radius: 12px;
+}
+
+.panel h3 {
+    margin-top: 0;
+    color: #333;
+}
+
+.panel label {
+    display: block;
+    margin-bottom: 10px;
+    cursor: pointer;
+}
+
+/* =========================
+   INFO
+========================= */
+
+#info {
+    font-size: 14px;
+    color: #555;
+}
+
+/* =========================
+   MAP
+========================= */
+
+#map {
+    width: 100vw;
+    height: 100vh;
+}
+
+/* =========================
+   GIS LAYERS
+========================= */
+
+.barangay {
+    fill: #dce5ec;
+    stroke: #aeb8c2;
+    stroke-width: 0.6;
+    transition: 0.2s;
+}
+
+.barangay:hover {
+    fill: #c7d4df;
+}
+
+.building {
+    fill: #707070;
+    stroke: #4f4f4f;
+    stroke-width: 0.08;
+    opacity: 0.65;
+}
+
+.road {
+    fill: none;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.waterway {
+    fill: none;
+    stroke: #7bbcff;
+    stroke-width: 1.2;
+    opacity: 0.7;
+}
+
+.label {
+    font-size: 11px;
+    font-weight: 600;
+    fill: #3c4650;
+    text-anchor: middle;
+    pointer-events: none;
+}
+
+.building-label {
+    font-size: 3px;
+    fill: #202020;
+    text-anchor: middle;
+    pointer-events: none;
+    user-select: none;
+    display: none;
+}
+
+path {
+    vector-effect: non-scaling-stroke;
+}

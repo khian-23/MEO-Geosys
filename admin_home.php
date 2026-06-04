@@ -30,6 +30,7 @@ $pendingPermits = $conn->query("SELECT COUNT(*) as count FROM applications WHERE
 // Get applications with location data for map
 $mapApps = $conn->query("
     SELECT a.id, a.reference_number, a.building_type, a.project_location, a.status, a.submitted_at,
+           a.latitude, a.longitude, a.barangay_name, a.lot_area_sqm, a.location_capture_mode,
            u.first_name, u.last_name
     FROM applications a
     JOIN users u ON a.user_id = u.id
@@ -37,44 +38,72 @@ $mapApps = $conn->query("
     LIMIT 100
 ");
 
+$mobileMapMarkers = [];
+if ($mapApps) {
+    while ($row = $mapApps->fetch_assoc()) {
+        if ($row['latitude'] === null || $row['longitude'] === null) {
+            continue;
+        }
+        $mobileMapMarkers[] = $row;
+    }
+    $mapApps->data_seek(0);
+}
+
 // Get infrastructure polygons for map with full application and user data (including approved)
+// Get infrastructure polygons for map
 $infraPolys = $conn->query("
     SELECT
-        ip.*,
-        a.id as pending_app_id,
-        aa.id as approved_app_id,
-        COALESCE(a.id, aa.application_id) as orig_app_id,
-        COALESCE(a.folder_id, aa.folder_id) as folder_id,
-        COALESCE(a.reference_number, aa.reference_number) as reference_number,
-        COALESCE(a.building_type, aa.building_type) as building_type,
-        COALESCE(a.project_name, aa.project_name) as project_name,
-        COALESCE(a.project_location, aa.project_location) as project_location,
-        COALESCE(a.status, 'approved') as status,
-        COALESCE(a.submitted_at, aa.approved_at) as submitted_at,
-        COALESCE(a.estimated_cost, aa.estimated_cost) as estimated_cost,
-        COALESCE(a.owner_name, aa.owner_name) as owner_name,
-        COALESCE(a.num_floors, aa.num_floors) as num_floors,
-        COALESCE(u.first_name, u2.first_name) as first_name,
-        COALESCE(u.middle_name, u2.middle_name) as middle_name,
-        COALESCE(u.last_name, u2.last_name) as last_name,
-        COALESCE(u.email, u2.email) as email,
-        COALESCE(u.phone, u2.phone) as phone,
-        COALESCE(u.address, u2.address) as address,
-        aa.engineer_name,
-        ass.inspector_name,
-        aa.assessment_fee,
+        ip.id,
+        ip.name,
+        ip.infrastructure_type,
+        ip.coordinates,
+        ip.area_sqm,
+        ip.barangay,
+        ip.street,
+        ip.city_municipality,
+        ip.application_id,
+        ip.created_at,
+
+        -- Application data (from approved_applications since original is deleted)
+        aa.reference_number,
+        aa.building_type,
+        aa.project_name,
+        aa.project_location,
+        aa.estimated_cost,
+        aa.owner_name,
+        aa.num_floors,
         aa.permit_number,
+        aa.assessment_fee,
         aa.approved_date,
+        aa.engineer_name,
         aa.additional_remarks,
-        ip.area_sqm
+        aa.folder_id,
+
+        -- User data via approved_applications
+        u.first_name,
+        u.middle_name,
+        u.last_name,
+        u.email,
+        u.phone,
+        u.address,
+
+        -- Inspector
+        ass.inspector_name
+
     FROM infrastructure_polygons ip
-    LEFT JOIN applications a ON ip.application_id = a.id
-    LEFT JOIN approved_applications aa ON ip.application_id = aa.application_id
-    LEFT JOIN application_assessment ass ON ip.application_id = ass.application_id
-    LEFT JOIN users u ON a.user_id = u.id
-    LEFT JOIN users u2 ON aa.user_id = u2.id
+    LEFT JOIN approved_applications aa 
+        ON ip.application_id = aa.application_id
+    LEFT JOIN users u 
+        ON aa.user_id = u.id
+    LEFT JOIN application_assessment ass 
+        ON ip.application_id = ass.application_id
     ORDER BY ip.created_at DESC
 ");
+
+$infraPolygonsData = [];
+while ($row = $infraPolys->fetch_assoc()) {
+    $infraPolygonsData[] = $row;
+}
 
 // Get applications for filter dropdown
 $applicationsList = $conn->query("
@@ -103,9 +132,6 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
     <title>MEO GeoSys — Admin Dashboard</title>
     <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@400;500;600;700&family=Outfit:wght@300;400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-     integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY="
-     crossorigin=""/>
 
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -985,6 +1011,24 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
 
         .map-card:hover { border-color: var(--border-strong); background: var(--card-hover); box-shadow: 0 8px 24px rgba(26,92,46,0.08); }
 
+        .map-card.is-fullscreen {
+            width: 100vw;
+            height: 100vh;
+            margin: 0;
+            border-radius: 0;
+            border: none;
+            box-shadow: none;
+            background: var(--ivory);
+            display: grid;
+            grid-template-rows: auto auto 1fr;
+        }
+
+        .map-card.is-fullscreen:hover {
+            transform: none;
+            box-shadow: none;
+            background: var(--ivory);
+        }
+
         .map-card-header { 
             padding: 20px 24px 16px; display: flex; align-items: center; justify-content: space-between; 
             flex-wrap: wrap; gap: 14px; border-bottom: 1px solid var(--border-gold);
@@ -1003,8 +1047,90 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
         .map-card-title p  { font-size: 11px; color: var(--muted); margin-top: 2px; font-family: var(--font-mono); }
 
         .filter-row { 
-            padding: 14px 24px; display: flex; flex-wrap: wrap; gap: 8px; 
+            padding: 14px 24px; display: flex; flex-wrap: wrap; gap: 12px; 
             border-bottom: 1px solid var(--border-gold); background: rgba(26,92,46,0.03); 
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .map-search-group {
+            display: flex; align-items: center; gap: 8px;
+            min-width: min(100%, 340px);
+            flex: 1 1 280px;
+        }
+
+        .map-search-input-wrap {
+            position: relative;
+            flex: 1;
+            min-width: 0;
+        }
+
+        .map-search-input-wrap i {
+            position: absolute;
+            left: 14px;
+            top: 50%;
+            transform: translateY(-50%);
+            font-size: 11px;
+            color: var(--muted);
+            pointer-events: none;
+        }
+
+        .map-search-input {
+            width: 100%;
+            height: 38px;
+            padding: 0 14px 0 36px;
+            border-radius: 999px;
+            border: 1px solid var(--border);
+            background: rgba(255,255,255,0.78);
+            color: var(--ink);
+            font-size: 12px;
+            font-family: var(--font-body);
+            outline: none;
+            transition: border-color 0.2s, box-shadow 0.2s, background 0.2s;
+        }
+
+        .map-search-input:focus {
+            border-color: var(--forest);
+            box-shadow: 0 0 0 3px var(--forest-pale);
+            background: rgba(255,255,255,0.94);
+        }
+
+        .map-search-input::placeholder { color: var(--muted-light); }
+
+        .map-search-btn {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            height: 38px;
+            padding: 0 16px;
+            border: 1px solid var(--border);
+            border-radius: 999px;
+            background: var(--forest);
+            color: white;
+            font-size: 11px;
+            font-weight: 600;
+            font-family: var(--font-mono);
+            letter-spacing: 0.05em;
+            cursor: pointer;
+            transition: transform 0.2s, box-shadow 0.2s, background 0.2s;
+            box-shadow: 0 4px 12px rgba(26,92,46,0.18);
+        }
+
+        .map-search-btn:hover {
+            background: var(--forest-mid);
+            transform: translateY(-1px);
+            box-shadow: 0 6px 16px rgba(26,92,46,0.22);
+        }
+
+        .map-search-btn:active { transform: translateY(0); }
+
+        .map-layer-toggles {
+            display: flex;
+            align-items: center;
+            justify-content: flex-end;
+            gap: 8px;
+            flex: 1 1 420px;
+            flex-wrap: wrap;
         }
 
         .filter-btn { 
@@ -1018,6 +1144,19 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
         .filter-btn:hover { transform: translateY(-1px); background: var(--forest-pale); border-color: var(--forest); }
         .filter-btn:active { transform: translateY(0); }
 
+        .layer-toggle-btn.active {
+            background: var(--forest);
+            border-color: var(--forest);
+            color: white;
+        }
+
+        .layer-toggle-btn.is-off {
+            background: rgba(255,255,255,0.55);
+            border-color: var(--border);
+            color: var(--muted);
+            box-shadow: none;
+        }
+
         .filter-btn.btn-all         { background: rgba(100,116,139,0.15); border-color: rgba(100,116,139,0.3); color: var(--ink-soft); }
         .filter-btn.btn-all:hover   { background: rgba(100,116,139,0.25); }
         .filter-btn.btn-all.active  { background: var(--forest); border-color: var(--forest); color: white; }
@@ -1030,19 +1169,204 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
         .filter-btn.btn-commercial:hover   { background: rgba(212,160,23,0.25); }
         .filter-btn.btn-commercial.active  { background: var(--gold); border-color: var(--gold); color: white; }
 
-        .filter-btn.btn-industrial         { background: rgba(155,28,28,0.12); border-color: rgba(155,28,28,0.3); color: var(--crimson); }
-        .filter-btn.btn-industrial:hover   { background: rgba(155,28,28,0.2); }
+        .filter-btn.btn-industrial         { background: rgba(12, 106, 51, 0.12); border-color: rgba(10, 135, 39, 0.3); color: var(--crimson); }
+        .filter-btn.btn-industrial:hover   { background: rgba(28, 155, 100, 0.2); }
         .filter-btn.btn-industrial.active  { background: var(--crimson); border-color: var(--crimson); color: white; }
 
-        .filter-btn.btn-institutional         { background: rgba(139,92,246,0.12); border-color: rgba(139,92,246,0.3); color: #7c3aed; }
-        .filter-btn.btn-institutional:hover   { background: rgba(139,92,246,0.2); }
-        .filter-btn.btn-institutional.active  { background: #7c3aed; border-color: #7c3aed; color: white; }
+        
 
         .filter-btn.btn-hybrid         { background: rgba(236,72,153,0.12); border-color: rgba(236,72,153,0.3); color: #db2777; }
         .filter-btn.btn-hybrid:hover   { background: rgba(236,72,153,0.2); }
         .filter-btn.btn-hybrid.active  { background: #db2777; border-color: #db2777; color: white; }
 
-        .map-wrapper { position: relative; }
+        .map-content {
+            display: grid;
+            grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.8fr);
+            gap: 0;
+            align-items: stretch;
+        }
+
+        .map-card.is-fullscreen .map-content {
+            height: 100%;
+            grid-template-columns: minmax(0, 1fr) 380px;
+        }
+
+        .map-canvas-shell {
+            min-width: 0;
+            border-right: 1px solid var(--border-gold);
+        }
+
+        .map-card.is-fullscreen .map-canvas-shell {
+            height: 100%;
+            border-right: 1px solid var(--border-gold);
+        }
+
+        .map-wrapper { position: relative; background: #f5f5f0; }
+
+        .map-card.is-fullscreen .map-wrapper {
+            height: 100%;
+            border-right: 1px solid var(--border-gold);
+        }
+
+        .map-card.is-fullscreen .map-info-panel {
+            height: 100%;
+            overflow-y: auto;
+        }
+
+        .map-info-panel {
+            min-width: 0;
+            background: rgba(255,255,255,0.5);
+            display: flex;
+            flex-direction: column;
+        }
+
+        .map-info-panel-head {
+            padding: 18px 20px 14px;
+            border-bottom: 1px solid var(--border-gold);
+            background: linear-gradient(135deg, rgba(212,160,23,0.07) 0%, transparent 100%);
+        }
+
+        .map-info-panel-head h4 {
+            font-family: var(--font-display);
+            font-size: 18px;
+            font-weight: 700;
+            color: var(--forest-deep);
+        }
+
+        .map-info-panel-head p {
+            margin-top: 4px;
+            font-size: 10px;
+            font-family: var(--font-mono);
+            color: var(--muted);
+            letter-spacing: 0.05em;
+            text-transform: uppercase;
+        }
+
+        .map-info-panel-body {
+            padding: 18px 20px 20px;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+            min-height: 480px;
+        }
+
+        .map-panel-section {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+
+        .map-panel-kicker {
+            font-size: 10px;
+            font-family: var(--font-mono);
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--muted);
+        }
+
+        .map-panel-title {
+            font-family: var(--font-display);
+            font-size: 22px;
+            font-weight: 700;
+            color: var(--forest-deep);
+            line-height: 1.15;
+        }
+
+        .map-panel-subtitle {
+            font-size: 12px;
+            color: var(--muted);
+            line-height: 1.55;
+        }
+
+        .map-panel-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 10px;
+        }
+
+        .map-stat-card {
+            background: rgba(255,255,255,0.58);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-md);
+            padding: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            min-width: 0;
+        }
+
+        .map-stat-label {
+            font-size: 9px;
+            font-family: var(--font-mono);
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--muted);
+        }
+
+        .map-stat-value {
+            font-size: 13px;
+            color: var(--ink-soft);
+            line-height: 1.35;
+            word-break: break-word;
+        }
+
+        .map-feature-list {
+            margin: 0;
+            padding: 0;
+            list-style: none;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .map-feature-item {
+            display: flex;
+            align-items: flex-start;
+            gap: 8px;
+            padding: 10px 12px;
+            border: 1px solid var(--border);
+            border-radius: var(--radius-md);
+            background: rgba(255,255,255,0.52);
+            font-size: 12px;
+            color: var(--ink-soft);
+            line-height: 1.45;
+        }
+
+        .map-feature-item i {
+            width: 14px;
+            margin-top: 2px;
+            color: var(--forest-mid);
+            text-align: center;
+            flex-shrink: 0;
+        }
+
+        .map-panel-empty {
+            margin: auto 0;
+            padding: 18px;
+            border: 1px dashed var(--border-gold);
+            border-radius: var(--radius-lg);
+            background: rgba(212,160,23,0.06);
+            text-align: center;
+        }
+
+        .map-panel-empty i {
+            font-size: 24px;
+            color: var(--forest-mid);
+            margin-bottom: 10px;
+        }
+
+        .map-panel-empty h5 {
+            font-family: var(--font-display);
+            font-size: 18px;
+            color: var(--forest-deep);
+        }
+
+        .map-panel-empty p {
+            margin-top: 6px;
+            font-size: 12px;
+            color: var(--muted);
+            line-height: 1.55;
+        }
 
         .map-status-bar {
             position: absolute; top: 12px; right: 12px; z-index: 1000;
@@ -1053,23 +1377,259 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
             pointer-events: none; letter-spacing: 0.04em;
         }
 
-        .map-status-bar .pulse-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--forest-light); animation: sb-blink 2s ease-in-out infinite; }
-
-        .map-fullscreen-btn {
-            position: absolute; bottom: 12px; left: 12px; z-index: 1000;
-            display: flex; align-items: center; gap: 7px;
-            background: var(--card-bg); border: 1px solid var(--border-gold);
-            backdrop-filter: blur(10px); padding: 8px 16px; border-radius: 30px;
-            font-size: 11px; font-family: var(--font-mono); color: var(--forest-deep);
-            cursor: pointer; transition: all 0.22s; pointer-events: auto;
+        ter; transition: all 0.22s; pointer-events: auto;
             box-shadow: 0 4px 12px rgba(26,92,46,0.1); letter-spacing: 0.04em;
         }
 
         .map-fullscreen-btn:hover { background: var(--forest-pale); border-color: var(--forest); color: var(--forest-deep); transform: translateY(-1px); box-shadow: 0 6px 16px rgba(26,92,46,0.15); }
         .map-fullscreen-btn:active { transform: translateY(0); }
-        .map-fullscreen-btn i { font-size: 11px; }
+        .map-fullscreen-b.map-status-bar .pulse-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--forest-light); animation: sb-blink 2s ease-in-out infinite; }
 
-        #map { width: 100%; height: 480px; display: block; }
+.map-fullscreen-btn {
+    position: absolute; top: 45px; right: 18px; left: auto;
+    z-index: 1000;  display: flex; align-items: center;
+    gap: 7px;  background: var(--card-bg);
+    border: 1px solid var(--border-gold);  backdrop-filter: blur(10px);  padding: 6px 13px;
+    font-size: 10px;  gap: 6px;  border-radius: 24px;
+    font-size: 11px;
+    font-family: var(--font-mono);
+    color: var(--forest-deep);  cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.map-fullscreen-btn:hover {
+    transform: translateY(-1px);
+}
+
+.map-fullscreen-btn i {
+    font-size: 11px;
+}
+
+.map-fullscreen-btn:hover {
+    transform: translateY(-1px);
+}
+
+.map-fullscreen-btn i {
+    font-size: 11px;
+}
+
+        #map { width: 100%; height: 480px; display: block; background: #f5f5f0; }
+
+        .map-card.is-fullscreen #map { height: 100%; min-height: 0; }
+
+        .zoning-toolbar {
+            position: absolute;
+            top: 58px;
+            right: 12px;
+            z-index: 1000;
+            width: min(250px, calc(100% - 24px));
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            padding: 12px;
+            border-radius: 12px;
+            border: 1px solid var(--border-gold);
+            background: rgba(250,246,238,0.92);
+            backdrop-filter: blur(12px);
+            box-shadow: 0 12px 28px rgba(26,92,46,0.12);
+        }
+
+        .zoning-toolbar-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+        }
+
+        .zoning-toolbar-title {
+            font-size: 10px;
+            font-family: var(--font-mono);
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--forest-deep);
+        }
+
+        .zoning-toolbar-status {
+            font-size: 9px;
+            font-family: var(--font-mono);
+            color: var(--muted);
+            letter-spacing: 0.06em;
+        }
+
+        .zoning-toolbar-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px;
+        }
+
+        .zoning-tool-btn {
+            height: 36px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            border-radius: 10px;
+            border: 1px solid var(--border);
+            background: rgba(255,255,255,0.9);
+            color: var(--ink-soft);
+            font-size: 11px;
+            font-weight: 600;
+            font-family: var(--font-body);
+            cursor: pointer;
+            transition: transform 0.18s, border-color 0.18s, box-shadow 0.18s, background 0.18s;
+        }
+
+        .zoning-tool-btn:hover {
+            transform: translateY(-1px);
+            box-shadow: 0 8px 20px rgba(26,92,46,0.1);
+        }
+
+        .zoning-tool-btn:active { transform: translateY(0); }
+
+        .zoning-tool-btn.is-active {
+            color: white;
+            border-color: transparent;
+            box-shadow: 0 8px 18px rgba(26,18,8,0.12);
+        }
+
+        .zoning-tool-btn.residential.is-active { background: #2563eb; }
+        .zoning-tool-btn.commercial.is-active { background: #ea580c; }
+        .zoning-tool-btn.agricultural.is-active { background: #15803d; }
+
+        .zoning-tool-btn.clear-btn {
+            background: rgba(155,28,28,0.08);
+            border-color: rgba(155,28,28,0.2);
+            color: var(--crimson);
+        }
+
+        .zoning-tool-btn.finish-btn {
+            background: rgba(26,92,46,0.08);
+            border-color: rgba(26,92,46,0.18);
+            color: var(--forest-deep);
+        }
+
+        .zoning-tool-btn:disabled {
+            opacity: 0.45;
+            cursor: not-allowed;
+            transform: none;
+            box-shadow: none;
+        }
+
+        .zoning-toolbar-hint {
+            font-size: 10px;
+            line-height: 1.5;
+            color: var(--muted);
+        }
+
+        .gis-legend {
+            position: absolute;
+            left: 12px;
+            top: 12px;
+            z-index: 1000;
+            width: min(220px, calc(100% - 24px));
+            background: rgba(250,246,238,0.9);
+            border: 1px solid var(--border-gold);
+            border-radius: var(--radius-md);
+            backdrop-filter: blur(10px);
+            box-shadow: 0 10px 28px rgba(26,92,46,0.1);
+            padding: 12px 12px 10px;
+        }
+
+        .gis-legend h5 {
+            font-size: 10px;
+            font-family: var(--font-mono);
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: var(--forest-deep);
+            margin-bottom: 10px;
+        }
+
+        .gis-legend-list {
+            margin: 0;
+            padding: 0;
+            list-style: none;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .gis-legend-item {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 11px;
+            color: var(--ink-soft);
+        }
+
+        .gis-legend-swatch,
+        .gis-legend-line {
+            flex-shrink: 0;
+            display: inline-block;
+        }
+
+        .gis-legend-swatch {
+            width: 14px;
+            height: 14px;
+            border-radius: 4px;
+            border: 1px solid rgba(26,18,8,0.15);
+        }
+
+        .gis-legend-line {
+            width: 18px;
+            height: 0;
+            border-top: 3px solid currentColor;
+            border-radius: 999px;
+        }
+
+        .gis-legend-note {
+            margin-top: 10px;
+            font-size: 9px;
+            font-family: var(--font-mono);
+            color: var(--muted);
+            line-height: 1.5;
+        }
+
+        .gis-layer-hidden {
+            display: none;
+        }
+
+        .barangay-label,
+        .building-label {
+            pointer-events: none;
+            user-select: none;
+            text-anchor: middle;
+        }
+
+        .barangay-label {
+            fill: #52605a;
+            font-size: 9px;
+            font-weight: 600;
+            opacity: 0.82;
+        }
+
+        .building-label {
+            fill: #5d4d48;
+            font-size: 7px;
+            font-weight: 500;
+            opacity: 0.78;
+        }
+
+        .barangay.is-active {
+            fill: #4b86cf;
+            stroke: #19354a;
+            stroke-width: 1.4;
+        }
+
+        .barangay.is-dimmed {
+            opacity: 0.68;
+        }
+
+        .barangay,
+        .waterway,
+        .road,
+        .building {
+            vector-effect: non-scaling-stroke;
+        }
 
         /* Fullscreen Map */
         .map-fullscreen-overlay {
@@ -1199,7 +1759,40 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
         .ip-footer-id { font-size: 8px; font-family: var(--font-mono); color: var(--muted); letter-spacing: 0.04em; }
         .ip-view-link { font-size: 9px; color: var(--forest-mid); text-decoration: none; padding: 3px 9px; border-radius: 20px; background: var(--forest-pale); border: 1px solid rgba(26,92,46,0.2); display: inline-flex; align-items: center; gap: 4px; transition: background 0.15s; font-family: var(--font-mono); letter-spacing: 0.04em; }
         .ip-view-link:hover { background: rgba(26,92,46,0.15); }
+        .map-tool-btn {
+            position: absolute;
+            top: 12px;
+            right: 12px;
+            z-index: 1000;
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            background: var(--card-bg);
+            border: 1px solid var(--border-gold);
+            backdrop-filter: blur(10px);
+            padding: 7px 14px;
+            border-radius: 24px;
+            font-size: 11px;
+            font-family: var(--font-mono);
+            color: var(--forest-deep);
+            cursor: pointer;
+            transition: all 0.2s;
+            letter-spacing: 0.04em;
+            box-shadow: 0 4px 12px rgba(26,92,46,0.1);
+        }
 
+        .map-tool-btn:hover {
+            background: var(--forest-pale);
+            border-color: var(--forest);
+            transform: translateY(-1px);
+        }
+
+        .map-tool-btn.active {
+            background: var(--forest);
+            color: white;
+            border-color: var(--forest);
+            box-shadow: 0 4px 14px rgba(26,92,46,0.3);
+        }
         /* Responsive */
         @media (max-width: 900px) {
             .sidebar { transform: translateX(-100%); position: fixed; z-index: 1000; width: 260px; box-shadow: 4px 0 24px rgba(26,92,46,0.15); }
@@ -1214,7 +1807,14 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
             .woc-stat-item { border-bottom: none; border-right: 1px solid var(--border-gold); }
             .woc-stat-item:last-child { border-right: none; }
             .woc-greet { border-right: none; }
-            .filter-row { justify-content: center; }
+            .filter-row { justify-content: stretch; }
+            .map-content { grid-template-columns: 1fr; }
+            .map-canvas-shell { border-right: none; border-bottom: 1px solid var(--border-gold); }
+            .map-info-panel-body { min-height: auto; }
+            .map-card.is-fullscreen .map-content { grid-template-columns: 1fr; }
+            .map-card.is-fullscreen .map-canvas-shell { border-right: none; border-bottom: 1px solid var(--border-gold); }
+            .map-card.is-fullscreen .map-wrapper { border-right: none; border-bottom: 1px solid var(--border-gold); min-height: 0; }
+            .map-card.is-fullscreen .map-info-panel { height: auto; max-height: 40vh; }
             .msg-modal-overlay { padding: 10px; align-items: flex-end; }
             .msg-modal-panel { max-height: 85vh; border-radius: var(--radius-lg) var(--radius-lg) 0 0; max-width: 100%; }
         }
@@ -1226,12 +1826,31 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
             .user-area { gap: 8px; }
             .admin-badge { display: none; }
             .woc-greet-text h2 { font-size: 18px; }
+            .map-panel-grid { grid-template-columns: 1fr; }
+            .map-search-group,
+            .map-layer-toggles { flex-basis: 100%; }
+            .map-search-btn { width: 100%; justify-content: center; }
+            .gis-legend { width: calc(100% - 24px); }
         }
 
         ::-webkit-scrollbar { width: 6px; }
         ::-webkit-scrollbar-track { background: var(--ivory-warm); }
         ::-webkit-scrollbar-thumb { background: var(--forest); border-radius: 10px; }
         ::-webkit-scrollbar-thumb:hover { background: var(--forest-mid); }
+        .hidden {
+    display: none;
+}
+#exitFullscreenDashboardBtn {
+    background: rgba(155, 28, 28, 0.9);
+    color: #fff;
+    border: 1px solid rgba(255,255,255,0.2);
+    transition: 0.2s ease;
+}
+
+#exitFullscreenDashboardBtn:hover {
+    background: rgba(185, 28, 28, 1);
+    transform: translateY(-1px);
+}
     </style>
 </head>
 <body>
@@ -1239,40 +1858,6 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
 <div class="bg-layer"></div>
 <div class="bg-texture"></div>
 <div class="bg-lines"></div>
-
-<!-- FULLSCREEN MAP OVERLAY -->
-<div class="map-fullscreen-overlay" id="mapFullscreenOverlay">
-    <div class="fsmap-topbar">
-        <div class="fsmap-title">
-            <div class="fsmap-title-icon"><i class="fas fa-map-marked-alt"></i></div>
-            <span class="fsmap-title-text">Infrastructure Map</span>
-            <div class="fsmap-info-tag">
-                <span class="pulse-dot"></span>
-                <span id="fsMapInfo">All Infrastructure</span>
-            </div>
-        </div>
-        <div class="fsmap-controls">
-            <button class="fsmap-layer-btn" id="fsMapLayerBtn" onclick="toggleFsMapLayer()">
-                <i class="fas fa-satellite"></i> Satellite
-            </button>
-            <button class="fsmap-close-btn" onclick="closeFullscreenMap()">
-                <i class="fas fa-compress-alt"></i> Exit Fullscreen
-            </button>
-        </div>
-    </div>
-    <div class="fsmap-filterbar">
-        <button class="filter-btn btn-all active" id="fs-btn-all" onclick="handleFsFilter('all',this)"><i class="fas fa-globe"></i> All</button>
-        <button class="filter-btn btn-residential" id="fs-btn-residential" onclick="handleFsFilter('residential',this)"><i class="fas fa-home"></i> Residential</button>
-        <button class="filter-btn btn-commercial" id="fs-btn-commercial" onclick="handleFsFilter('commercial',this)"><i class="fas fa-store"></i> Commercial</button>
-        <button class="filter-btn btn-industrial" id="fs-btn-industrial" onclick="handleFsFilter('industrial',this)"><i class="fas fa-industry"></i> Industrial</button>
-        <button class="filter-btn btn-institutional" id="fs-btn-institutional" onclick="handleFsFilter('institutional',this)"><i class="fas fa-university"></i> Institutional</button>
-        <button class="filter-btn btn-hybrid" id="fs-btn-hybrid" onclick="handleFsFilter('hybrid',this)"><i class="fas fa-layer-group"></i> Hybrid</button>
-    </div>
-    <div class="fsmap-container">
-        <div id="mapFullscreen"></div>
-        <div class="fsmap-esc-hint"><i class="fas fa-keyboard" style="margin-right:5px;"></i>Press ESC to exit fullscreen</div>
-    </div>
-</div>
 
 <!-- ════════════════════════════════════
       MESSAGE MODAL — Slide-in Panel
@@ -1470,7 +2055,7 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
             </div>
 
             <!-- Map Card -->
-            <div class="map-card">
+            <div class="map-card" id="mapCard">
                 <div class="map-card-header">
                     <div class="map-card-title">
                         <div class="map-card-title-icon"><i class="fas fa-map-marked-alt"></i></div>
@@ -1482,813 +2067,219 @@ $admin_name = $admin_data['first_name'] . ' ' . ($admin_data['middle_name'] ? $a
                 </div>
 
                 <div class="filter-row">
-                    <button class="filter-btn btn-all active" id="btn-all" onclick="handleFilter('all',this)"><i class="fas fa-globe"></i> All</button>
-                    <button class="filter-btn btn-residential" id="btn-residential" onclick="handleFilter('residential',this)"><i class="fas fa-home"></i> Residential</button>
-                    <button class="filter-btn btn-commercial" id="btn-commercial" onclick="handleFilter('commercial',this)"><i class="fas fa-store"></i> Commercial</button>
-                    <button class="filter-btn btn-industrial" id="btn-industrial" onclick="handleFilter('industrial',this)"><i class="fas fa-industry"></i> Industrial</button>
-                    <button class="filter-btn btn-institutional" id="btn-institutional" onclick="handleFilter('institutional',this)"><i class="fas fa-university"></i> Institutional</button>
-                    <button class="filter-btn btn-hybrid" id="btn-hybrid" onclick="handleFilter('hybrid',this)"><i class="fas fa-layer-group"></i> Hybrid</button>
-                </div>
+                    <div class="map-search-group">
+                        <div class="map-search-input-wrap">
+                            <i class="fas fa-search"></i>
+                            <input
+                                type="text"
+                                id="barangaySearch"
+                                class="map-search-input"
+                                list="barangaySearchList"
+                                placeholder="Search barangay"
+                                autocomplete="off"
+                            >
+                            <datalist id="barangaySearchList"></datalist>
+                        </div>
+                        <button type="button" class="map-search-btn" id="barangaySearchBtn">Locate</button>
+                    </div>
 
-                <div class="map-wrapper">
-                    <div class="map-status-bar">
-                        <div class="pulse-dot"></div>
-                        <span id="mapInfo">All Infrastructure</span>
-                        <button id="mapToggleBtn" onclick="toggleMapLayer()" style="margin-left:10px;background:var(--card-bg);border:1px solid var(--border);border-radius:4px;padding:3px 7px;color:var(--forest);font-size:10px;cursor:pointer;pointer-events:auto;font-family:var(--font-mono);">
-                            <i class="fas fa-satellite"></i> Satellite
+                    <div class="map-layer-toggles">
+                        <button type="button" class="filter-btn layer-toggle-btn active" data-layer-toggle="barangays">
+                            <i class="fas fa-draw-polygon"></i> Barangays
+                        </button>
+                        <button type="button" class="filter-btn layer-toggle-btn active" data-layer-toggle="waterways">
+                            <i class="fas fa-water"></i> Waterways
+                        </button>
+                        <button type="button" class="filter-btn layer-toggle-btn active" data-layer-toggle="roads">
+                            <i class="fas fa-road"></i> Roads
+                        </button>
+                        <button type="button" class="filter-btn layer-toggle-btn active" data-layer-toggle="zoning">
+                            <i class="fas fa-vector-square"></i> Zoning
+                        </button>
+                        <button type="button" class="filter-btn layer-toggle-btn active" data-layer-toggle="buildings">
+                            <i class="fas fa-building"></i> Buildings
+                        </button>
+                        <button type="button" class="filter-btn layer-toggle-btn active" data-layer-toggle="labels">
+                            <i class="fas fa-font"></i> Labels
                         </button>
                     </div>
-                    <button class="map-fullscreen-btn" onclick="openFullscreenMap()" title="Open fullscreen map">
-                        <i class="fas fa-expand-alt"></i> Fullscreen
-                    </button>
-                    <div id="map"></div>
                 </div>
+
+                <div class="map-content">
+                    <div class="map-canvas-shell" id="mapCanvasShell">
+                        <div class="map-wrapper">
+                            <div id="map"></div>
+                            <div class="gis-legend" aria-label="Map legend">
+                                <h5>Map Legend</h5>
+                                <ul class="gis-legend-list">
+                                    <li class="gis-legend-item">
+                                        <span class="gis-legend-swatch" style="background:#d8d5cc;"></span>
+                                        Barangay polygons
+                                    </li>
+                                    <li class="gis-legend-item">
+                                        <span class="gis-legend-line" style="color:#7694ad;"></span>
+                                        Waterways
+                                    </li>
+                                    <li class="gis-legend-item">
+                                        <span class="gis-legend-line" style="color:#4f4b45;"></span>
+                                        Roads
+                                    </li>
+                                    <li class="gis-legend-item">
+                                        <span class="gis-legend-swatch" style="background:rgba(59,130,246,0.45); border-color:#2563eb;"></span>
+                                        Residential zoning
+                                    </li>
+                                    <li class="gis-legend-item">
+                                        <span class="gis-legend-swatch" style="background:rgba(251,146,60,0.45); border-color:#ea580c;"></span>
+                                        Commercial zoning
+                                    </li>
+                                    <li class="gis-legend-item">
+                                        <span class="gis-legend-swatch" style="background:rgba(34,197,94,0.45); border-color:#15803d;"></span>
+                                        Agricultural zoning
+                                    </li>
+                                    <li class="gis-legend-item">
+                                        <span class="gis-legend-swatch" style="background:#8d4b46;"></span>
+                                        Building footprints
+                                    </li>
+                                </ul>
+                                <div class="gis-legend-note">Engineering-paper zoning editor with direct polygon drawing inside the municipal D3 GIS surface.</div>
+                            </div>
+                           <div id="zoningEditorPanel" class="zoning-toolbar hidden" aria-label="Zoning drawing tools">
+                                <div class="zoning-toolbar-head">
+                                    <div class="zoning-toolbar-title">Zoning Editor</div>
+                                    <div class="zoning-toolbar-status" id="zoningToolbarStatus">Ready</div>
+                                </div>
+                                <div class="zoning-toolbar-grid">
+                                    <button type="button" class="zoning-tool-btn residential" data-zone-draw="residential">
+                                        <i class="fas fa-draw-polygon"></i> Residential
+                                    </button>
+                                    <button type="button" class="zoning-tool-btn commercial" data-zone-draw="commercial">
+                                        <i class="fas fa-draw-polygon"></i> Commercial
+                                    </button>
+                                    <button type="button" class="zoning-tool-btn agricultural" data-zone-draw="agricultural">
+                                        <i class="fas fa-draw-polygon"></i> Agricultural
+                                    </button>
+                                    <button type="button" class="zoning-tool-btn" id="editZoningBtn" disabled>
+                                        <i class="fas fa-pen-ruler"></i> Edit Selected
+                                    </button>
+                                </div>
+                                <div class="zoning-toolbar-grid">
+                                    <button type="button" class="zoning-tool-btn finish-btn" id="finishDrawingBtn" disabled>
+                                        <i class="fas fa-check"></i> Finish Polygon
+                                    </button>
+                                    <button type="button" class="zoning-tool-btn clear-btn" id="deleteZoningBtn" disabled>
+                                        <i class="fas fa-trash-alt"></i> Delete Selected
+                                    </button>
+                                </div>
+                                <div class="zoning-toolbar-grid">
+                                    <button type="button" class="zoning-tool-btn" id="cancelDrawingBtn" disabled style="grid-column: 1 / -1;">
+                                        <i class="fas fa-times"></i> Cancel
+                                    </button>
+                                </div>
+                                <div class="zoning-toolbar-hint" id="zoningToolbarHint">Choose a land-use class, click vertices on the map, then double click or finish to close the polygon. Click an existing zone to select it.</div>
+                            </div>
+
+                            <button type="button" class="map-tool-btn" id="toggleZoningEditorBtn">
+                                <i class="fas fa-draw-polygon"></i>
+                                Zoning Editor
+                            </button><br><br>
+
+                            <div id="tooltip"></div>
+                        </div>
+                    </div>
+
+                    <aside class="map-info-panel" aria-label="Barangay information panel">
+                        <div class="map-info-panel-head">
+                            <h4>Barangay Information</h4>
+                            <p>Municipal GIS Explorer</p>
+                        </div>
+                        <div class="map-info-panel-body" id="barangayInfoPanel">
+                            <div class="map-panel-empty">
+                                <i class="fas fa-map-pin"></i>
+                                <h5>Select a barangay</h5>
+                                <p>Click a polygon or use search to inspect barangay details, named roads, and visible facilities.</p>
+                            </div>
+                        </div>
+                    </aside>
+                </div>
+
             </div>
 
         </div>
     </div>
 </div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-    integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo="
-    crossorigin=""></script>
-
+<!-- CORRECT ORDER -->
 <script>
-    /* ════════════════════════════════════
-       DATETIME
-    ════════════════════════════════════ */
-    function updateDateTime() {
-        var now = new Date();
-        document.getElementById('currentDate').textContent = now.toLocaleDateString('en-US',{weekday:'short',year:'numeric',month:'short',day:'2-digit'});
-        document.getElementById('currentTime').textContent = now.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-    }
-    updateDateTime(); setInterval(updateDateTime, 1000);
-
-    /* ════════════════════════════════════
-       SIDEBAR
-    ════════════════════════════════════ */
-    var dropdownBtn = document.getElementById('dropdownTrigger');
-    var dropdownMenu = document.getElementById('dropdownMenu');
-    dropdownBtn.addEventListener('click', function(e){
-        e.preventDefault();
-        dropdownBtn.classList.toggle('active');
-        dropdownMenu.style.display = dropdownMenu.style.display==='flex' ? 'none' : 'flex';
+window.infrastructurePolygons = <?php echo json_encode($infraPolygonsData); ?>;
+window.mobileApplicationMarkers = <?php echo json_encode($mobileMapMarkers); ?>;
+</script>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<script src="static/js/admin-dashboard-gis.js"></script>
+<script>
+    // Toggle Zoning Editor Panel
+const toggleZoningBtn = document.getElementById('toggleZoningEditorBtn');
+const zoningEditorPanel = document.getElementById('zoningEditorPanel');
+if (toggleZoningBtn && zoningEditorPanel) {
+    toggleZoningBtn.addEventListener('click', () => {
+        zoningEditorPanel.classList.toggle('hidden');
+        toggleZoningBtn.classList.toggle('active');
     });
+}
+    (function () {
+        const dropdownBtn = document.getElementById('dropdownTrigger');
+        const dropdownMenu = document.getElementById('dropdownMenu');
+        if (dropdownBtn && dropdownMenu) {
+            dropdownMenu.style.display = 'none';
+            dropdownBtn.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                dropdownBtn.classList.toggle('active');
+                dropdownMenu.style.display = dropdownMenu.style.display === 'flex' ? 'none' : 'flex';
+            });
 
-    var menuToggle = document.getElementById('menuToggle');
-    var sidebar = document.getElementById('sidebar');
-    menuToggle.addEventListener('click', function(){ sidebar.classList.toggle('open'); });
-    document.addEventListener('click', function(e){
-        if(window.innerWidth<=900 && sidebar.classList.contains('open') && !sidebar.contains(e.target) && !menuToggle.contains(e.target)) sidebar.classList.remove('open');
-    });
-
-    /* ════════════════════════════════════
-       LOGOUT MODAL
-    ════════════════════════════════════ */
-    var logoutBtn    = document.getElementById('logoutBtn');
-    var logoutModal  = document.getElementById('logoutModal');
-    var confirmLogout = document.getElementById('confirmLogout');
-    var cancelLogout  = document.getElementById('cancelLogout');
-    logoutBtn.addEventListener('click', function(){ logoutModal.style.display='flex'; });
-    confirmLogout.addEventListener('click', function(){ window.location.href='logout.php'; });
-    cancelLogout.addEventListener('click',  function(){ logoutModal.style.display='none'; });
-    window.addEventListener('click', function(e){ if(e.target===logoutModal) logoutModal.style.display='none'; });
-
-    /* ════════════════════════════════════
-       MESSAGE MODAL
-    ════════════════════════════════════ */
-    var msgOverlay    = document.getElementById('msgModalOverlay');
-    var msgUserTabs   = document.getElementById('msgUserTabs');
-    var msgChatArea   = document.getElementById('msgChatArea');
-    var msgReplyInput = document.getElementById('msgReplyInput');
-    var msgSendBtn    = document.getElementById('msgSendBtn');
-    var msgReplyToTag = document.getElementById('msgReplyToTag');
-    var msgReplyToName= document.getElementById('msgReplyToName');
-    var msgNotifBadge = document.getElementById('msgNotifBadge');
-
-    var activeUserId   = null;
-    var activeUserName = null;
-    var allConversations = {}; // { userId: { name, initials, messages: [] } }
-
-    /* Open / close */
-    document.getElementById('msgBtn').addEventListener('click', function(){
-        msgOverlay.classList.add('open');
-        loadAllMessages();
-    });
-
-    function closeMsgModal() {
-        msgOverlay.classList.remove('open');
-    }
-
-    /* Close on backdrop click */
-    msgOverlay.addEventListener('click', function(e){
-        if(e.target === msgOverlay) closeMsgModal();
-    });
-
-    /* ESC also closes message modal if fullscreen map isn't open */
-    document.addEventListener('keydown', function(e){
-        if(e.key==='Escape' || e.keyCode===27){
-            if(document.getElementById('mapFullscreenOverlay').classList.contains('active')){
-                closeFullscreenMap();
-            } else {
-                closeMsgModal();
-            }
-        }
-    });
-
-    /* ── Load all messages from server ── */
-    function loadAllMessages() {
-        msgUserTabs.innerHTML = '<div class="msg-loading"><div class="msg-spinner"></div><span>Loading users…</span></div>';
-        var xhr = new XMLHttpRequest();
-        xhr.open('GET', 'get_admin_messages.php', true);
-        xhr.onload = function(){
-            if(xhr.status === 200){
-                try {
-                    var data = JSON.parse(xhr.responseText);
-                    processMessages(data);
-                } catch(e) {
-                    // Fallback: if legacy HTML response, show in a basic way
-                    msgChatArea.innerHTML = '<div style="padding:16px;font-size:13px;color:var(--muted);">'+xhr.responseText+'</div>';
-                    msgUserTabs.innerHTML = '<div class="msg-tab-empty">Legacy format</div>';
+            document.addEventListener('click', (event) => {
+                if (!dropdownBtn.contains(event.target) && !dropdownMenu.contains(event.target)) {
+                    dropdownBtn.classList.remove('active');
+                    dropdownMenu.style.display = 'none';
                 }
-            }
-        };
-        xhr.send();
-    }
-
-    /* ── Process messages JSON ── */
-    /*
-      Expected JSON format from get_admin_messages.php:
-      [
-        {
-          "user_id": 5,
-          "first_name": "Juan",
-          "last_name": "Dela Cruz",
-          "messages": [
-            { "id": 1, "sender": "user",  "message": "Hello", "created_at": "2025-01-01 10:00:00" },
-            { "id": 2, "sender": "admin", "message": "Hi!",   "created_at": "2025-01-01 10:01:00" }
-          ],
-          "unread_count": 2
-        }
-      ]
-    */
-    function processMessages(data) {
-        allConversations = {};
-        var totalUnread = 0;
-
-        if(!data || !data.length){
-            msgUserTabs.innerHTML = '<div class="msg-tab-empty"><i class="fas fa-inbox" style="margin-right:6px;"></i>No conversations yet</div>';
-            renderChatEmpty();
-            return;
+            });
         }
 
-        data.forEach(function(convo){
-            var uid = convo.user_id;
-            var fname = convo.first_name || 'User';
-            var lname = convo.last_name  || '';
-            var fullName = fname + (lname ? ' ' + lname : '');
-            var initials = (fname.charAt(0) + (lname ? lname.charAt(0) : '')).toUpperCase();
-            allConversations[uid] = {
-                name: fullName,
-                initials: initials,
-                messages: convo.messages || [],
-                unread: convo.unread_count || 0
-            };
-            totalUnread += (convo.unread_count || 0);
-        });
-
-        /* Update topbar badge */
-        if(totalUnread > 0){
-            msgNotifBadge.style.display = 'flex';
-            msgNotifBadge.textContent = totalUnread > 9 ? '9+' : totalUnread;
-        } else {
-            msgNotifBadge.style.display = 'none';
-        }
-
-        renderUserTabs();
-
-        /* Re-render active conversation if any */
-        if(activeUserId && allConversations[activeUserId]){
-            renderConversation(activeUserId);
-        } else {
-            renderSelectPrompt();
-        }
-    }
-
-    /* ── Render user tab list ── */
-    function renderUserTabs(){
-        msgUserTabs.innerHTML = '';
-        Object.keys(allConversations).forEach(function(uid){
-            var convo = allConversations[uid];
-            var tab = document.createElement('button');
-            tab.className = 'msg-tab-user' + (String(uid)===String(activeUserId) ? ' active' : '');
-            tab.dataset.uid = uid;
-            tab.innerHTML =
-                '<span class="msg-tab-avatar">'+escapeHtml(convo.initials)+'</span>'
-                +'<span class="msg-tab-name">'+escapeHtml(convo.name)+'</span>'
-                +(convo.unread > 0 ? '<span class="msg-tab-unread">'+convo.unread+'</span>' : '');
-            tab.addEventListener('click', function(){ selectUser(uid); });
-            msgUserTabs.appendChild(tab);
-        });
-    }
-
-    /* ── Select user / open conversation ── */
-    function selectUser(uid){
-        activeUserId   = String(uid);
-        activeUserName = allConversations[uid] ? allConversations[uid].name : 'User';
-
-        /* Update tab active state */
-        document.querySelectorAll('.msg-tab-user').forEach(function(t){
-            t.classList.toggle('active', t.dataset.uid === activeUserId);
-        });
-
-        /* Enable reply input */
-        msgReplyInput.placeholder = 'Reply to ' + activeUserName + '…';
-        msgReplyInput.disabled    = false;
-        msgSendBtn.disabled       = false;
-        msgReplyToTag.style.display = 'flex';
-        msgReplyToName.textContent  = activeUserName;
-
-        renderConversation(activeUserId);
-        msgReplyInput.focus();
-    }
-
-    /* ── Render chat bubbles ── */
-    function renderConversation(uid){
-        var convo = allConversations[uid];
-        if(!convo || !convo.messages.length){
-            msgChatArea.innerHTML = '';
-            var empty = document.createElement('div');
-            empty.className = 'msg-empty-state';
-            empty.innerHTML =
-                '<div class="msg-empty-icon"><i class="fas fa-comment-slash"></i></div>'
-                +'<h4>No messages yet</h4>'
-                +'<p>Send the first reply to <strong>'+escapeHtml(convo ? convo.name : 'this user')+'</strong>.</p>';
-            msgChatArea.appendChild(empty);
-            return;
-        }
-
-        msgChatArea.innerHTML = '';
-        var lastDate = null;
-
-        convo.messages.forEach(function(msg){
-            var msgDate = msg.created_at ? msg.created_at.split(' ')[0] : null;
-            if(msgDate && msgDate !== lastDate){
-                lastDate = msgDate;
-                var divider = document.createElement('div');
-                divider.className = 'msg-date-divider';
-                divider.innerHTML = '<span>'+formatDateLabel(msgDate)+'</span>';
-                msgChatArea.appendChild(divider);
-            }
-
-            var isAdmin = (msg.sender === 'admin');
-            var row = document.createElement('div');
-            row.className = 'msg-bubble-row ' + (isAdmin ? 'from-admin' : 'from-user');
-
-            var avatarInitials = isAdmin
-                ? '<?php echo strtoupper(substr($admin_data['first_name'],0,1).substr($admin_data['last_name'],0,1)); ?>'
-                : (convo.initials || '?');
-
-            var senderLabel = isAdmin ? 'You (Admin)' : escapeHtml(convo.name);
-            var timeLabel   = msg.created_at ? formatTime(msg.created_at) : '';
-
-            row.innerHTML =
-                '<div class="msg-bubble-avatar">'+escapeHtml(avatarInitials)+'</div>'
-                +'<div class="msg-bubble-content">'
-                +'<span class="msg-bubble-sender">'+senderLabel+'</span>'
-                +'<div class="msg-bubble">'+escapeHtml(msg.message)+'</div>'
-                +(timeLabel ? '<span class="msg-bubble-time">'+timeLabel+'</span>' : '')
-                +'</div>';
-
-            msgChatArea.appendChild(row);
-        });
-
-        /* Scroll to bottom */
-        msgChatArea.scrollTop = msgChatArea.scrollHeight;
-    }
-
-    function renderSelectPrompt(){
-        msgChatArea.innerHTML =
-            '<div class="msg-select-prompt">'
-            +'<div class="msg-select-prompt-icon"><i class="fas fa-comments"></i></div>'
-            +'<h4>Select a Conversation</h4>'
-            +'<p>Choose a user from the tabs above to view and reply to their messages.</p>'
-            +'</div>';
-    }
-
-    function renderChatEmpty(){
-        msgChatArea.innerHTML =
-            '<div class="msg-empty-state">'
-            +'<div class="msg-empty-icon"><i class="fas fa-inbox"></i></div>'
-            +'<h4>No Messages</h4>'
-            +'<p>No user messages have been received yet.</p>'
-            +'</div>';
-    }
-
-    /* ── Send reply ── */
-    function sendReply(){
-        var msg = msgReplyInput.value.trim();
-        if(!msg || !activeUserId) return;
-
-        /* Optimistically add bubble */
-        var now = new Date();
-        var tempMsg = {
-            id: 'tmp_'+now.getTime(),
-            sender: 'admin',
-            message: msg,
-            created_at: now.toISOString().replace('T',' ').substring(0,19)
-        };
-
-        if(allConversations[activeUserId]){
-            allConversations[activeUserId].messages.push(tempMsg);
-        }
-
-        renderConversation(activeUserId);
-        msgReplyInput.value = '';
-        msgSendBtn.disabled = true;
-
-        var xhr = new XMLHttpRequest();
-        xhr.open('POST', 'admin_send_message.php', true);
-        xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
-        xhr.onload = function(){
-            msgSendBtn.disabled = false;
-            if(xhr.status === 200){
-                /* Reload fresh from server after short delay */
-                setTimeout(loadAllMessages, 300);
-            }
-        };
-        xhr.onerror = function(){ msgSendBtn.disabled = false; };
-        xhr.send('user_id='+encodeURIComponent(activeUserId)+'&message='+encodeURIComponent(msg));
-    }
-
-    /* Allow Enter key to send */
-    msgReplyInput.addEventListener('keydown', function(e){
-        if(e.key === 'Enter' && !e.shiftKey){
-            e.preventDefault();
-            if(!msgSendBtn.disabled) sendReply();
-        }
-    });
-
-    /* ── Poll for new messages every 15s when modal is open ── */
-    var msgPollInterval = null;
-
-    document.getElementById('msgBtn').addEventListener('click', function(){
-        if(msgPollInterval) clearInterval(msgPollInterval);
-        msgPollInterval = setInterval(function(){
-            if(msgOverlay.classList.contains('open')) loadAllMessages();
-        }, 15000);
-    });
-
-    /* Stop polling when closed */
-    var origClose = closeMsgModal;
-    closeMsgModal = function(){
-        origClose();
-        if(msgPollInterval){ clearInterval(msgPollInterval); msgPollInterval = null; }
-    };
-
-    /* ── Helpers ── */
-    function escapeHtml(text){
-        if(!text && text !== 0) return '';
-        return String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#039;');
-    }
-
-    function formatDateLabel(dateStr){
-        if(!dateStr) return '';
-        var d = new Date(dateStr + 'T00:00:00');
-        var today = new Date(); today.setHours(0,0,0,0);
-        var yest  = new Date(today); yest.setDate(today.getDate()-1);
-        if(d.getTime()===today.getTime()) return 'Today';
-        if(d.getTime()===yest.getTime())  return 'Yesterday';
-        return d.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
-    }
-
-    function formatTime(datetimeStr){
-        if(!datetimeStr) return '';
-        var d = new Date(datetimeStr.replace(' ','T'));
-        return d.toLocaleTimeString('en-US',{hour:'2-digit',minute:'2-digit'});
-    }
-
-    /* ════════════════════════════════════
-       PHP → JS DATA
-    ════════════════════════════════════ */
-    var mapData = <?php
-        $data = [];
-        if ($mapApps && $mapApps->num_rows > 0) {
-            while ($row = $mapApps->fetch_assoc()) {
-                $data[] = ['id'=>$row['id'],'ref'=>$row['reference_number'],'type'=>$row['building_type'],'location'=>$row['project_location'],'status'=>$row['status'],'name'=>$row['first_name'].' '.$row['last_name'],'date'=>date('M d, Y',strtotime($row['submitted_at']))];
-            }
-        }
-        echo json_encode($data);
-    ?>;
-
-    var infraData = <?php
-        $infra = [];
-        if ($infraPolys && $infraPolys->num_rows > 0) {
-            while ($row = $infraPolys->fetch_assoc()) {
-                $infra[] = ['id'=>$row['id'],'pending_app_id'=>$row['pending_app_id'],'approved_app_id'=>$row['approved_app_id'],'orig_app_id'=>$row['orig_app_id'],'folder_id'=>$row['folder_id'],'name'=>$row['name'],'type'=>$row['infrastructure_type'],'description'=>$row['description'],'coords'=>json_decode($row['coordinates']),'street'=>$row['street']??'','barangay'=>$row['barangay']??'','city_municipality'=>$row['city_municipality']??'Pontevedra','photo'=>$row['photo']??'','reference_number'=>$row['reference_number'],'project_name'=>$row['project_name'],'project_location'=>$row['project_location'],'building_type'=>$row['building_type'],'status'=>$row['status'],'submitted_at'=>$row['submitted_at'],'estimated_cost'=>$row['estimated_cost'],'owner_name'=>$row['owner_name'],'num_floors'=>$row['num_floors'],'first_name'=>$row['first_name'],'middle_name'=>$row['middle_name'],'last_name'=>$row['last_name'],'email'=>$row['email'],'phone'=>$row['phone'],'address'=>$row['address'],'engineer_name'=>$row['engineer_name'],'inspector_name'=>$row['inspector_name'],'assessment_fee'=>$row['assessment_fee'],'permit_number'=>$row['permit_number'],'approved_date'=>$row['approved_date'],'additional_remarks'=>$row['additional_remarks'],'area_sqm'=>$row['area_sqm']];
-            }
-        }
-        echo json_encode($infra);
-    ?>;
-
-    /* ════════════════════════════════════
-       MAP STATE
-    ════════════════════════════════════ */
-    var map = null, fsMap = null;
-    var infraPolygons = [], fsInfraPolygons = [];
-    var currentFilter = 'all', fsCurrentFilter = 'all';
-
-    function getInfraColor(type) {
-        var c = {residential:'#1e6e35',commercial:'#d4a017',industrial:'#9b1c1c',institutional:'#8b5cf6',hybrid:'#ec4899'};
-        return c[(type||'').toLowerCase()] || '#6b7280';
-    }
-
-    function makeOsm() { return L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'&copy; OpenStreetMap',maxZoom:19}); }
-    function makeSat() { return L.tileLayer('http://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{attribution:'&copy; Esri',maxZoom:18}); }
-
-    function ipToggle(id) { var el=document.getElementById(id); if(el) el.classList.toggle('open'); }
-
-    function ipRow(label, value, extraClass, fullWidth) {
-        if (!value && value !== 0) return '';
-        return '<div class="ip-cell'+(fullWidth?' full':'')+'"><span class="ip-lbl">'+label+'</span><span class="ip-val'+(extraClass?' '+extraClass:'')+'">'+value+'</span></div>';
-    }
-
-    function ipSection(uid, iconClass, title, bodyHtml) {
-        return '<div class="ip-acc" id="'+uid+'">'
-            +'<button class="ip-acc-btn" onclick="ipToggle(\''+uid+'\')">'
-            +'<span class="ip-acc-icon"><i class="'+iconClass+'"></i></span>'+title
-            +'<span class="ip-acc-arrow"><i class="fas fa-chevron-down" style="font-size:7px;"></i></span>'
-            +'</button><div class="ip-acc-body"><div class="ip-grid">'+bodyHtml+'</div></div></div>';
-    }
-
-    function buildPopupContent(infra, suffix) {
-        suffix = suffix || '';
-        var color = getInfraColor(infra.type);
-        var statusClass='ip-badge-pending', statusIcon='fas fa-hourglass-half';
-        if (infra.status) {
-            var sl = infra.status.toLowerCase();
-            if (sl==='approved') { statusClass='ip-badge-approved'; statusIcon='fas fa-check'; }
-            if (sl==='rejected') { statusClass='ip-badge-rejected'; statusIcon='fas fa-times'; }
-        }
-        var header =
-            '<div class="ip-header">'
-            +'<div class="ip-dot" style="background:'+color+';box-shadow:0 0 6px '+color+';"></div>'
-            +'<div style="flex:1;min-width:0;">'
-            +'<div class="ip-title">'+escapeHtml(infra.name||infra.project_name||'Unnamed Infrastructure')+'</div>'
-            +'<div class="ip-ref">Polygon #'+infra.id+(infra.reference_number?' &nbsp;&middot;&nbsp; '+escapeHtml(infra.reference_number):'')+'</div>'
-            +'<div class="ip-badges">'
-            +(infra.building_type?'<span class="ip-badge ip-badge-type"><i class="fas fa-building" style="font-size:8px;"></i> '+escapeHtml(infra.building_type)+'</span>':'')
-            +(infra.area_sqm?'<span class="ip-badge ip-badge-type"><i class="fas fa-ruler-combined" style="font-size:8px;"></i> '+parseFloat(infra.area_sqm).toLocaleString()+' sqm</span>':'')
-            +(infra.status?'<span class="ip-badge '+statusClass+'"><i class="'+statusIcon+'" style="font-size:8px;"></i> '+escapeHtml(infra.status)+'</span>':'')
-            +'</div></div></div>';
-
-        var photoHtml = '';
-        if (infra.photo) {
-            var src = infra.photo.startsWith('data:') ? infra.photo : 'data:image/jpeg;base64,'+infra.photo;
-            photoHtml = '<div class="ip-photo-wrap"><img class="ip-photo" src="'+src+'" alt="Site photo"><div class="ip-photo-overlay"></div><div class="ip-photo-label"><i class="fas fa-camera" style="font-size:8px;margin-right:3px;"></i>Site photo</div></div>';
-        }
-
-        var fullName = [infra.first_name,infra.middle_name,infra.last_name].filter(Boolean).map(escapeHtml).join(' ');
-        var personalBody =
-            (fullName?'<div class="ip-cell full"><span class="ip-lbl">Full name</span><span class="ip-val">'+fullName+'</span></div>':'<div class="ip-cell full"><span class="ip-empty">No applicant data</span></div>')
-            +(infra.email?'<div class="ip-cell"><span class="ip-lbl">Email</span><span class="ip-val"><a href="mailto:'+escapeHtml(infra.email)+'">'+escapeHtml(infra.email)+'</a></span></div>':'')
-            +ipRow('Phone',escapeHtml(infra.phone))
-            +ipRow('Address',escapeHtml(infra.address),'',true);
-
-        var appBody =
-            ipRow('Reference no.',escapeHtml(infra.reference_number),'mono',true)
-            +ipRow('Project name',escapeHtml(infra.project_name))
-            +ipRow('Owner',escapeHtml(infra.owner_name))
-            +ipRow('Location',escapeHtml(infra.project_location),'',true)
-            +(infra.submitted_at?ipRow('Submitted',new Date(infra.submitted_at).toLocaleDateString('en-US',{year:'numeric',month:'short',day:'numeric'})):'');
-
-        var locParts = [infra.street,infra.barangay,infra.city_municipality].filter(Boolean);
-        var locBody = locParts.length
-            ? '<div class="ip-cell full"><span class="ip-lbl">Street</span><span class="ip-val">'+escapeHtml(infra.street||'—')+'</span></div>'
-              +ipRow('Barangay',escapeHtml(infra.barangay))
-              +ipRow('Municipality',escapeHtml(infra.city_municipality))
-              +'<div class="ip-cell full"><span class="ip-lbl">Province / Region</span><span class="ip-val">Western Visayas 6105, Philippines</span></div>'
-            : '<div class="ip-cell full"><span class="ip-empty">No address data available</span></div>';
-
-        var assessBody =
-            (infra.permit_number?'<div class="ip-cell full"><span class="ip-lbl">Permit no.</span><span class="ip-val mono">'+escapeHtml(infra.permit_number)+'</span></div>':'<div class="ip-cell full"><span class="ip-empty">Not yet approved</span></div>')
-            +(infra.assessment_fee?ipRow('Assessment fee','&#8369;'+parseFloat(infra.assessment_fee).toLocaleString(),'money'):'')
-            +(infra.approved_date?ipRow('Approved',new Date(infra.approved_date+'T00:00:00').toLocaleDateString('en-US',{year:'numeric',month:'short',day:'numeric'})):'')
-            +ipRow('Engineer',escapeHtml(infra.engineer_name))
-            +ipRow('Inspector',escapeHtml(infra.inspector_name))
-            +(infra.additional_remarks?'<div class="ip-cell full"><span class="ip-lbl">Remarks</span><span class="ip-val" style="font-style:italic;font-size:10px;color:rgba(26,18,8,0.5);">'+escapeHtml(infra.additional_remarks)+'</span></div>':'');
-
-        var uid = 'ip'+infra.id+suffix;
-        var viewLink = (infra.pending_app_id||infra.approved_app_id)
-            ?'<a class="ip-view-link" href="view_application_details.php?id='+(infra.pending_app_id||infra.approved_app_id)+'&from=record_management'+(infra.folder_id?'&folder='+infra.folder_id:'')+'">View application <i class="fas fa-external-link-alt" style="font-size:8px;"></i></a>'
-            :'<span style="font-size:9px;color:rgba(26,18,8,0.4);">No linked application</span>';
-
-        return header+photoHtml
-            +'<div class="ip-sections">'
-            +ipSection(uid+'-personal','fas fa-user','Personal information',personalBody)
-            +ipSection(uid+'-app','fas fa-file-alt','Application details',appBody)
-            +ipSection(uid+'-loc','fas fa-map-marker-alt','Infrastructure location',locBody)
-            +ipSection(uid+'-assess','fas fa-clipboard-check','Assessment &amp; engineer info',assessBody)
-            +'</div>'
-            +'<div class="ip-footer"><span class="ip-footer-id">Polygon ID: '+infra.id+'</span>'+viewLink+'</div>';
-    }
-
-    function addPolygonTo(infra, mapInst, polyArr, suffix) {
-        if (!infra.coords || !infra.coords.length) return;
-        var color = getInfraColor(infra.type);
-        var poly = L.polygon(infra.coords, {color:color,fillColor:color,fillOpacity:0.35,weight:2}).addTo(mapInst);
-        poly.bindPopup(buildPopupContent(infra, suffix), {maxWidth:360,className:''});
-        polyArr.push(poly);
-    }
-
-    function fitMap(mapInst, polyArr) {
-        if (!polyArr.length) return;
-        mapInst.fitBounds(L.featureGroup(polyArr).getBounds().pad(0.1));
-    }
-
-    /* ── Normal map ── */
-    function clearInfra() { infraPolygons.forEach(function(p){map.removeLayer(p);}); infraPolygons=[]; }
-
-    function showAllInfra() {
-        if (!map) { initMap(); return; }
-        clearInfra();
-        var el = document.getElementById('mapInfo');
-        if (el) el.textContent = infraData.length ? 'All Infrastructure ('+infraData.length+')' : 'No infrastructure yet';
-        infraData.forEach(function(i){ addPolygonTo(i,map,infraPolygons,''); });
-        fitMap(map, infraPolygons);
-    }
-
-    function filterBuildingType(type) {
-        initMap(); clearInfra();
-        var filtered = infraData.filter(function(i){ return (i.type||'').toLowerCase()===type.toLowerCase(); });
-        var label = type.charAt(0).toUpperCase()+type.slice(1);
-        document.getElementById('mapInfo').textContent = label+' ('+filtered.length+')';
-        if (!filtered.length) { alert('No infrastructure found for type: '+label); showAllInfra(); return; }
-        filtered.forEach(function(i){ addPolygonTo(i,map,infraPolygons,''); });
-        fitMap(map, infraPolygons);
-    }
-
-    function handleFilter(type, btn) {
-        currentFilter = type;
-        document.querySelectorAll('.filter-row .filter-btn').forEach(function(b){ b.classList.remove('active'); });
-        btn.classList.add('active');
-        if (type==='all') showAllInfra(); else filterBuildingType(type);
-    }
-
-    function toggleMapLayer() {
-        if (!map||!map.baseLayers) return;
-        if (map.currentBaseLayer==='osm') {
-            map.removeLayer(map.baseLayers.osm); map.baseLayers.satellite.addTo(map);
-            map.currentBaseLayer='satellite';
-            document.getElementById('mapToggleBtn').innerHTML='<i class="fas fa-map"></i> Map';
-            localStorage.setItem('mapLayer','satellite');
-        } else {
-            map.removeLayer(map.baseLayers.satellite); map.baseLayers.osm.addTo(map);
-            map.currentBaseLayer='osm';
-            document.getElementById('mapToggleBtn').innerHTML='<i class="fas fa-satellite"></i> Satellite';
-            localStorage.setItem('mapLayer','osm');
-        }
-    }
-    function loadGeoJsonLayers() {
-
-        // PONTEVEDRA MUNICIPAL BOUNDARY
-        fetch('static/geojson/pontevedra_boundary.geojson')
-        .then(res => res.json())
-        .then(data => {
-
-            L.geoJSON(data, {
-                style: {
-                    color: '#14532d',
-                    weight: 3,
-                    fillOpacity: 0.05
+        const menuToggle = document.getElementById('menuToggle');
+        const sidebar = document.getElementById('sidebar');
+        if (menuToggle && sidebar) {
+            menuToggle.addEventListener('click', () => sidebar.classList.toggle('open'));
+            document.addEventListener('click', (event) => {
+                if (window.innerWidth <= 900 && sidebar.classList.contains('open') && !sidebar.contains(event.target) && !menuToggle.contains(event.target)) {
+                    sidebar.classList.remove('open');
                 }
-            }).addTo(map);
-
-        });
-        fetch('static/geojson/pontevedra_landuse.geojson')
-        .then(res => res.json())
-        .then(data => {
-
-            L.geoJSON(data, {
-
-                style: function(feature) {
-
-                    let landType = (
-                        feature.properties.land_type || ''
-                    ).toLowerCase();
-
-                    let fillColor = '#22c55e'; // default green
-
-                    // RESIDENTIAL = LIGHT BLUE
-                    if (landType === 'residential') {
-                        fillColor = '#7dd3fc';
-                    }
-
-                    // COMMERCIAL = LIGHT ORANGE
-                    else if (landType === 'commercial') {
-                        fillColor = '#fdba74';
-                    }
-
-                    // AGRICULTURAL = GREEN
-                    else if (landType === 'agricultural') {
-                        fillColor = '#86efac';
-                    }
-
-                    return {
-                        color: fillColor,
-                        fillColor: fillColor,
-                        weight: 2,
-                        fillOpacity: 0.35
-                    };
-
-                },
-
-                onEachFeature: function(feature, layer) {
-
-                    let landType = feature.properties.land_type || 'Unknown';
-
-                    layer.bindPopup(
-                        '<b>Land Type:</b> ' + landType
-                    );
-
-                }
-
-            }).addTo(map);
-
-        });
-
-        // BARANGAY BOUNDARIES
-        fetch('static/geojson/pontevedra_barangays.geojson')
-        .then(res => res.json())
-        .then(data => {
-
-            L.geoJSON(data, {
-
-                style: function(feature) {
-
-                    return {
-                        color: '#166534',
-                        weight: 1,
-                        fillColor: '#22c55e',
-                        fillOpacity: 0.15
-                    };
-
-                },
-
-                onEachFeature: function(feature, layer) {
-
-                    if(feature.properties) {
-
-                        layer.bindPopup(
-                            '<b>Barangay:</b> '
-                            + (feature.properties.name || 'Unknown')
-                        );
-
-                    }
-
-                }
-
-            }).addTo(map);
-
-        });
-
-    }
-    function loadFsGeoJsonLayers() {
-
-        fetch('static/geojson/pontevedra_boundary.geojson')
-        .then(res => res.json())
-        .then(data => {
-
-            L.geoJSON(data, {
-                style: {
-                    color: '#14532d',
-                    weight: 3,
-                    fillOpacity: 0.05
-                }
-            }).addTo(fsMap);
-
-        });
-
-        fetch('static/geojson/pontevedra_landuse.geojson')
-        .then(res => res.json())
-        .then(data => {
-
-            L.geoJSON(data, {
-                style: {
-                    color: '#065f46',
-                    weight: 1,
-                    fillOpacity: 0.08
-                }
-            }).addTo(fsMap);
-
-        });
-
-        fetch('static/geojson/pontevedra_barangays.geojson')
-        .then(res => res.json())
-        .then(data => {
-
-            L.geoJSON(data, {
-
-                style: function(feature) {
-
-                    return {
-                        color: '#166534',
-                        weight: 1,
-                        fillColor: '#22c55e',
-                        fillOpacity: 0.15
-                    };
-
-                }
-
-            }).addTo(fsMap);
-
-        });
-
-    }
-
-    function initMap() {
-        if (map) return;
-        map = L.map('map').setView([10.3678,122.8703],13);
-        var osmL=makeOsm(), satL=makeSat();
-        var saved = localStorage.getItem('mapLayer')||'osm';
-        if (saved==='satellite') { satL.addTo(map); map.currentBaseLayer='satellite'; document.getElementById('mapToggleBtn').innerHTML='<i class="fas fa-map"></i> Map'; }
-        else { osmL.addTo(map); map.currentBaseLayer='osm'; }
-        map.baseLayers = {osm:osmL, satellite:satL};
-        loadGeoJsonLayers();
-        showAllInfra();
-    }
-
-    /* ── Fullscreen map ── */
-    function clearFsInfra() { fsInfraPolygons.forEach(function(p){fsMap.removeLayer(p);}); fsInfraPolygons=[]; }
-
-    function showAllFsInfra() {
-        clearFsInfra();
-        var el = document.getElementById('fsMapInfo');
-        if (el) el.textContent = infraData.length ? 'All Infrastructure ('+infraData.length+')' : 'No infrastructure yet';
-        infraData.forEach(function(i){ addPolygonTo(i,fsMap,fsInfraPolygons,'-fs'); });
-        fitMap(fsMap, fsInfraPolygons);
-    }
-
-    function filterFsBuildingType(type) {
-        clearFsInfra();
-        var filtered = infraData.filter(function(i){ return (i.type||'').toLowerCase()===type.toLowerCase(); });
-        var label = type.charAt(0).toUpperCase()+type.slice(1);
-        document.getElementById('fsMapInfo').textContent = label+' ('+filtered.length+')';
-        if (!filtered.length) { alert('No infrastructure found for type: '+label); showAllFsInfra(); return; }
-        filtered.forEach(function(i){ addPolygonTo(i,fsMap,fsInfraPolygons,'-fs'); });
-        fitMap(fsMap, fsInfraPolygons);
-    }
-
-    function handleFsFilter(type, btn) {
-        fsCurrentFilter = type;
-        document.querySelectorAll('.fsmap-filterbar .filter-btn').forEach(function(b){ b.classList.remove('active'); });
-        btn.classList.add('active');
-        if (type==='all') showAllFsInfra(); else filterFsBuildingType(type);
-    }
-
-    function toggleFsMapLayer() {
-        if (!fsMap||!fsMap.baseLayers) return;
-        var btn = document.getElementById('fsMapLayerBtn');
-        if (fsMap.currentBaseLayer==='osm') {
-            fsMap.removeLayer(fsMap.baseLayers.osm); fsMap.baseLayers.satellite.addTo(fsMap);
-            fsMap.currentBaseLayer='satellite'; btn.innerHTML='<i class="fas fa-map"></i> Map';
-        } else {
-            fsMap.removeLayer(fsMap.baseLayers.satellite); fsMap.baseLayers.osm.addTo(fsMap);
-            fsMap.currentBaseLayer='osm'; btn.innerHTML='<i class="fas fa-satellite"></i> Satellite';
+            });
         }
-    }
 
-    function initFsMap() {
-        if (fsMap) { fsMap.invalidateSize(); return; }
-        fsMap = L.map('mapFullscreen').setView([10.3678,122.8703],13);
-        var osmL=makeOsm(), satL=makeSat();
-        var saved = localStorage.getItem('mapLayer')||'osm';
-        if (saved==='satellite') {
-            satL.addTo(fsMap); fsMap.currentBaseLayer='satellite';
-            document.getElementById('fsMapLayerBtn').innerHTML='<i class="fas fa-map"></i> Map';
-        } else { osmL.addTo(fsMap); fsMap.currentBaseLayer='osm'; }
-        fsMap.baseLayers = {osm:osmL, satellite:satL};
-        loadFsGeoJsonLayers();
-        showAllFsInfra();
-    }
+        const logoutBtn = document.getElementById('logoutBtn');
+        const logoutModal = document.getElementById('logoutModal');
+        const confirmLogout = document.getElementById('confirmLogout');
+        const cancelLogout = document.getElementById('cancelLogout');
+        if (logoutBtn && logoutModal && confirmLogout && cancelLogout) {
+            logoutBtn.addEventListener('click', () => {
+                logoutModal.style.display = 'flex';
+            });
 
-    function openFullscreenMap() {
-        document.getElementById('mapFullscreenOverlay').classList.add('active');
-        document.body.style.overflow = 'hidden';
-        setTimeout(function(){
-            initFsMap(); fsMap.invalidateSize();
-            document.querySelectorAll('.fsmap-filterbar .filter-btn').forEach(function(b){ b.classList.remove('active'); });
-            var syncBtn = document.getElementById('fs-btn-'+fsCurrentFilter);
-            if (syncBtn) syncBtn.classList.add('active');
-        }, 80);
-    }
+            cancelLogout.addEventListener('click', () => {
+                logoutModal.style.display = 'none';
+            });
 
-    function closeFullscreenMap() {
-        document.getElementById('mapFullscreenOverlay').classList.remove('active');
-        document.body.style.overflow = '';
-    }
+            confirmLogout.addEventListener('click', () => {
+                window.location.href = 'logout.php';
+            });
 
-    document.addEventListener('DOMContentLoaded', initMap);
+            window.addEventListener('click', (event) => {
+                if (event.target === logoutModal) {
+                    logoutModal.style.display = 'none';
+                }
+            });
+        }
+    })();
 </script>
 
 </body>
